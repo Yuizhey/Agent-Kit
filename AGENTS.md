@@ -20,4 +20,4 @@ Use the default triage labels. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Use a single-context layout. See `docs/agents/domain.md`.
+Use the case glossaries listed in `GLOSSARY-MAP.md`. See `docs/agents/domain.md`.
