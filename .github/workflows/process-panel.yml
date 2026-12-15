@@ -38,6 +38,11 @@ jobs:
           npm run build
       - name: Run Go tests
         run: go test ./...
+      - name: Test Docker integration
+        if: runner.os == 'Linux'
+        env:
+          PROCESS_PANEL_DOCKER_TEST: '1'
+        run: go test ./internal/web -run '^TestDockerComposeGroupThroughHTTP$' -count=1 -v
       - name: Build the service and process fixture
         run: go build -o bin/ ./cmd/...
       - name: Install Chromium and system dependencies

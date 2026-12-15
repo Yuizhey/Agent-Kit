@@ -1,3 +1,5 @@
+import { DockerView } from './components/docker'
+import { LogOutput } from './components/log-output'
 import { QueryClient, QueryClientProvider, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity, Boxes, Cable, Clock3, Folder, LayoutDashboard, List,
@@ -129,9 +131,6 @@ function ProcessControls({ processes }: { processes: Process[] }) {
   const [args, setArgs] = useState('')
   const [directory, setDirectory] = useState('')
   const [message, setMessage] = useState('')
-  const [search, setSearch] = useState('')
-  const [errorsOnly, setErrorsOnly] = useState(false)
-  const [pauseScroll, setPauseScroll] = useState(false)
   const managed = useQuery(managedQuery)
   useEffect(() => {
     const update = () => {
@@ -169,7 +168,6 @@ function ProcessControls({ processes }: { processes: Process[] }) {
       await managed.refetch()
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Action failed') }
   }
-  const lines = (logs.data?.output ?? '').split('\n').filter(line => line.toLowerCase().includes(search.toLowerCase()) && (!errorsOnly || /error|fatal|exception/i.test(line)))
   return <section className="card settings-card"><div className="card-header"><h2>Process controls</h2></div><div className="settings-body">
     <label>Executable <input value={executable} onChange={event => setExecutable(event.target.value)} /></label>{' '}
     <label>Working directory <input value={directory} onChange={event => setDirectory(event.target.value)} /></label>{' '}
@@ -185,7 +183,8 @@ function ProcessControls({ processes }: { processes: Process[] }) {
       <p>Project: {process.project || 'Not associated'}</p>
       {entry && !entry.running ? <p>This process has exited.</p> : entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button>{entry.gracefulAvailable ? <><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('restart')}>Restart</Button></> : <p>Graceful stop is unavailable for this process on Windows.</p>}<Button onClick={() => void act('force')}>Force quit</Button><Button onClick={() => { if (window.confirm('Force quit this process and restart it?')) void act('force-restart', true) }}>Force quit and restart…</Button></> : eligibility.isLoading ? <p>Checking available actions…</p> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
       <h4>Output</h4>
-      {!entry?.outputAvailable ? <p>Output unavailable.</p> : <><label>Search output <input value={search} onChange={event => setSearch(event.target.value)} /></label><label><input type="checkbox" checked={errorsOnly} onChange={event => setErrorsOnly(event.target.checked)} /> Errors only</label><label><input type="checkbox" checked={pauseScroll} onChange={event => setPauseScroll(event.target.checked)} /> Pause scrolling</label><div style={{maxHeight: 240, overflow: 'auto'}} ref={node => { if (node && !pauseScroll) node.scrollTop = node.scrollHeight }}>{lines.map((line, index) => <div key={index}><code>{line}</code> <button type="button" onClick={() => void navigator.clipboard.writeText(line)}>Copy line</button></div>)}</div></>}
+      {!entry?.outputAvailable ? <p>Output unavailable.</p> :
+        <LogOutput lines={logs.data?.output.split('\n').map(text => ({ text })) ?? []} />}
     </div>}
     {message && <p role="status">{message}</p>}
   </div></section>
@@ -281,6 +280,7 @@ function App() {
           : page.id === 'settings' ? <ThemeSettings />
             : page.id === 'ports' ? <Ports />
             : page.id === 'projects' ? <ProjectsView />
+            : page.id === 'docker' ? <DockerView />
             : <p className="notice">This view is planned for a later release.</p>}
       </main>
     </div>

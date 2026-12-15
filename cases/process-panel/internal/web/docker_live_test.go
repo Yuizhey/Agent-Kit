@@ -1,0 +1,239 @@
+package web_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/docker"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/web"
+)
+
+const dockerFixture = `
+services:
+  upstream:
+    image: python:3.13-slim
+    stop_grace_period: 1s
+    command: ["sh", "-c", "sleep 2 && exec python -m http.server 8080"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/')"]
+      interval: 1s
+      timeout: 1s
+      retries: 15
+  web:
+    image: python:3.13-slim
+    stop_grace_period: 1s
+    depends_on:
+      upstream:
+        condition: service_healthy
+    command:
+      - sh
+      - -ec
+      - |
+        python -c "import urllib.request; urllib.request.urlopen('http://upstream:8080/')"
+        echo 'upstream ready'
+        echo 'fixture diagnostic' >&2
+        while true; do sleep 1; echo 'live tick'; done &
+        exec python -m http.server 8080
+    ports:
+      - "127.0.0.1::8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/')"]
+      interval: 1s
+      timeout: 1s
+      retries: 15
+`
+
+func TestDockerComposeGroupThroughHTTP(t *testing.T) {
+	if os.Getenv("PROCESS_PANEL_DOCKER_TEST") != "1" {
+		t.Skip("set PROCESS_PANEL_DOCKER_TEST=1 on a Docker-enabled runner")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "compose.yaml")
+	if err := os.WriteFile(path, []byte(dockerFixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("panel-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	compose := func(ctx context.Context, args ...string) error {
+		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-p", name, "-f", path}, args...)...)
+		cmd.Dir = dir
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w\n%s", err, output)
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := compose(ctx, "down", "--timeout", "2"); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	if err := compose(ctx, "create", "--pull", "missing"); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(web.Handler(app.New(dockerTestProcesses{}, nil), fstest.MapFS{}))
+	defer server.Close()
+	request := func(method, path, body string, status int) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != status {
+			defer res.Body.Close()
+			detail, _ := io.ReadAll(res.Body)
+			t.Fatalf("%s %s: got %d, want %d\n%s", method, path, res.StatusCode, status, detail)
+		}
+		return res
+	}
+	snapshot := func() (docker.Group, docker.Container, docker.Container) {
+		t.Helper()
+		res := request(http.MethodGet, "/api/docker", "", http.StatusOK)
+		defer res.Body.Close()
+		var result docker.Snapshot
+		if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		if result.DockerError != "" || result.ComposeError != "" {
+			t.Fatalf("Docker %q, Compose %q", result.DockerError, result.ComposeError)
+		}
+		var group docker.Group
+		for _, candidate := range result.Groups {
+			if candidate.Name == name {
+				group = candidate
+				break
+			}
+		}
+		var upstream, downstream docker.Container
+		for _, container := range result.Containers {
+			switch container.Name {
+			case name + "-upstream-1":
+				upstream = container
+			case name + "-web-1":
+				downstream = container
+			}
+		}
+		if group.Name == "" || group.Error != "" || upstream.ID == "" || downstream.ID == "" {
+			t.Fatalf("fixture missing or unavailable: %+v", group)
+		}
+		return group, upstream, downstream
+	}
+	act := func(target, action string, payload any, status int) {
+		t.Helper()
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request(http.MethodPost, "/api/docker/"+target+"/"+action, string(body), status).Body.Close()
+	}
+	group, upstream, downstream := snapshot()
+	if upstream.State != "created" || downstream.State != "created" {
+		t.Fatalf("expected newly created containers, got %s and %s", upstream.State, downstream.State)
+	}
+	act("groups/"+name, "start", map[string]any{"confirmed": true, "revision": "stale"}, http.StatusConflict)
+	approved := map[string]any{"confirmed": true, "revision": group.Revision}
+	act("groups/"+name, "start", approved, http.StatusOK)
+	assertReady := func() {
+		t.Helper()
+		_, upstream, downstream := snapshot()
+		if upstream.State != "running" || downstream.State != "running" || downstream.Usage == nil || downstream.Usage.MemoryBytes == 0 || downstream.Usage.CPUPercent == nil {
+			t.Fatalf("expected running containers with usage, got %+v and %+v", upstream, downstream)
+		}
+		if len(downstream.Ports) != 1 || !strings.HasPrefix(downstream.Ports[0], "127.0.0.1:") || !strings.HasSuffix(downstream.Ports[0], " → 8080/tcp") {
+			t.Fatalf("unexpected published port: %v", downstream.Ports)
+		}
+		published, _, _ := strings.Cut(downstream.Ports[0], " → ")
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+published+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("published port returned %s", response.Status)
+		}
+	}
+	assertReady()
+	logCtx, stopLogs := context.WithTimeout(ctx, 10*time.Second)
+	defer stopLogs()
+	req, err := http.NewRequestWithContext(logCtx, http.MethodGet, server.URL+"/api/docker/containers/"+downstream.ID+"/logs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	if stream.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("unexpected log content type: %s", stream.Header.Get("Content-Type"))
+	}
+	logs := bufio.NewScanner(stream.Body)
+	var output bytes.Buffer
+	sawReady, sawDiagnostic, tickCount := false, false, 0
+	for logs.Scan() {
+		line := logs.Text()
+		output.WriteString(line + "\n")
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var entry docker.LogLine
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &entry) != nil {
+			continue
+		}
+		sawReady = sawReady || entry.Text == "upstream ready"
+		sawDiagnostic = sawDiagnostic || (entry.Text == "fixture diagnostic" && entry.Stderr)
+		if entry.Text == "live tick" {
+			tickCount++
+		}
+		if sawReady && sawDiagnostic && tickCount >= 4 {
+			break
+		}
+	}
+	if !sawReady || !sawDiagnostic || tickCount < 4 {
+		t.Fatalf("expected live and historical log output, got %s (%v)", output.String(), logs.Err())
+	}
+	stopLogs()
+	act("containers/"+downstream.ID, "stop", map[string]any{}, http.StatusBadRequest)
+	act("containers/"+downstream.ID, "stop", approved, http.StatusOK)
+	_, upstream, downstream = snapshot()
+	if upstream.State != "running" || downstream.State != "exited" {
+		t.Fatalf("expected isolated stop, got %s and %s", upstream.State, downstream.State)
+	}
+	act("containers/"+downstream.ID, "start", approved, http.StatusOK)
+	act("containers/"+downstream.ID, "restart", approved, http.StatusOK)
+	act("groups/"+name, "restart", approved, http.StatusOK)
+	assertReady()
+	act("groups/"+name, "stop", approved, http.StatusOK)
+	_, upstream, downstream = snapshot()
+	if upstream.State != "exited" || downstream.State != "exited" {
+		t.Fatalf("expected stopped group, got %s and %s", upstream.State, downstream.State)
+	}
+}

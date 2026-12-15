@@ -426,3 +426,65 @@ tbody tr:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.docker-view {
+  display: grid;
+  gap: 1rem;
+}
+
+.docker-detail {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: .85rem;
+}
+
+.docker-actions,
+.log-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+.docker-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-output {
+  max-height: 20rem;
+  margin-top: .75rem;
+  overflow: auto;
+  overflow-anchor: none;
+  border: 1px solid var(--line);
+}
+
+.log-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: .75rem;
+  padding: .3rem .6rem;
+}
+
+.log-line:nth-child(even) {
+  background: var(--hover);
+}
+
+.log-line code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-line button {
+  color: var(--focus);
+}
+
+.docker-view .table-scroll {
+  overflow-x: auto;
+}
+
+.docker-view table {
+  table-layout: auto;
+  min-width: 38rem;
+}

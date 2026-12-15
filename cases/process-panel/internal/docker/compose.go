@@ -1,0 +1,191 @@
+package docker
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
+)
+
+const projectLabel = "com.docker.compose.project"
+
+type Group struct {
+	Name      string   `json:"name"`
+	Directory string   `json:"directory"`
+	Files     []string `json:"files"`
+	Services  []string `json:"services"`
+	Revision  string   `json:"revision"`
+	Error     string   `json:"error,omitempty"`
+	envFiles  []string
+	members   []string
+}
+
+var composeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+func groups(items []container.Summary) []Group {
+	byName := map[string]*Group{}
+	for _, item := range items {
+		labels := item.Labels
+		name := labels[projectLabel]
+		if name == "" || strings.EqualFold(labels["com.docker.compose.oneoff"], "true") {
+			continue
+		}
+		dir := labels[projectLabel+".working_dir"]
+		files := splitLabel(labels[projectLabel+".config_files"])
+		envFiles := splitLabel(labels[projectLabel+".environment_file"])
+		group := byName[name]
+		if group == nil {
+			group = &Group{Name: name, Directory: dir, Files: files, envFiles: envFiles}
+			byName[name] = group
+		}
+		if dir != group.Directory || !slices.Equal(files, group.Files) || !slices.Equal(envFiles, group.envFiles) {
+			group.Error = "Containers report different Compose configurations."
+		}
+		service := labels["com.docker.compose.service"]
+		if !composeName.MatchString(service) || !composeName.MatchString(name) {
+			group.Error = "Compose project or service name is invalid."
+		}
+		if !slices.Contains(group.Services, service) {
+			group.Services = append(group.Services, service)
+		}
+		group.members = append(group.members, item.ID)
+	}
+	groups := make([]Group, 0, len(byName))
+	for _, group := range byName {
+		if group.Error == "" {
+			group.Error = group.checkFiles()
+		}
+		slices.Sort(group.Services)
+		slices.Sort(group.members)
+		hash := sha256.New()
+		for _, fields := range [][]string{{group.Name, group.Directory}, group.Files, group.envFiles, group.members} {
+			for _, field := range fields {
+				fmt.Fprintf(hash, "%q\n", field)
+			}
+			fmt.Fprintln(hash)
+		}
+		group.Revision = hex.EncodeToString(hash.Sum(nil))
+		groups = append(groups, *group)
+	}
+	slices.SortFunc(groups, func(a, b Group) int { return strings.Compare(a.Name, b.Name) })
+	return groups
+}
+
+func splitLabel(value string) []string {
+	if value == "" {
+		return []string{}
+	}
+	return strings.Split(value, ",")
+}
+
+func (g Group) checkFiles() string {
+	if !filepath.IsAbs(g.Directory) || len(g.Files) == 0 {
+		return "Compose configuration paths are unavailable."
+	}
+	if info, err := os.Stat(g.Directory); err != nil || !info.IsDir() {
+		return "Compose working directory is unavailable."
+	}
+	for _, path := range slices.Concat(g.Files, g.envFiles) {
+		if !filepath.IsAbs(path) {
+			return "Compose configuration paths must be local and absolute."
+		}
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return "A Compose configuration or environment file is unavailable."
+		}
+	}
+	return ""
+}
+
+func composeCommand(ctx context.Context, host string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", host, "compose"}, args...)...)
+	// Pin the CLI and SDK to the same daemon and preserve the group's orphan containers.
+	cmd.Env = append(os.Environ(), "DOCKER_CONTEXT=", "COMPOSE_REMOVE_ORPHANS=false", "COMPOSE_IGNORE_ORPHANS=true", "COMPOSE_PROFILES=")
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
+}
+
+func composeVersion(ctx context.Context, host string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := composeCommand(ctx, host, "version").Run(); err != nil {
+		return fmt.Errorf("Docker Compose unavailable: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) GroupAction(ctx context.Context, name, revision, action string) error {
+	if !slices.Contains([]string{"start", "stop", "restart"}, action) {
+		return errors.New("unknown Compose action")
+	}
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	api, host, err := engine(ctx)
+	if err != nil {
+		return err
+	}
+	defer api.Close()
+	list, err := api.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return err
+	}
+	for _, group := range groups(list.Items) {
+		if group.Name != name {
+			continue
+		}
+		if group.Revision != revision {
+			return errors.New("Compose group changed. Review it again before continuing.")
+		}
+		if group.Error != "" {
+			return errors.New(group.Error)
+		}
+		return group.run(ctx, host, action)
+	}
+	return errors.New("Compose group is no longer available")
+}
+
+func (g Group) run(ctx context.Context, host, action string) error {
+	base := []string{"--project-name", g.Name, "--project-directory", g.Directory}
+	for _, file := range g.Files {
+		base = append(base, "--file", file)
+	}
+	for _, file := range g.envFiles {
+		base = append(base, "--env-file", file)
+	}
+	run := func(args ...string) error {
+		cmd := composeCommand(ctx, host, slices.Concat(base, args)...)
+		cmd.Dir = g.Directory
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("Compose %s failed: %w\n%s", args[0], err, strings.TrimSpace(string(output)))
+		}
+		return nil
+	}
+	// Check the configuration before a restart stops any containers.
+	if err := run("config", "--quiet"); err != nil {
+		return err
+	}
+	if action == "stop" || action == "restart" {
+		if err := run(append([]string{"stop", "--"}, g.Services...)...); err != nil || action == "stop" {
+			return err
+		}
+	}
+	// Compose applies dependency conditions while bringing services back up.
+	err := run(append([]string{"up", "--wait", "--wait-timeout", "90", "--no-recreate", "--no-build", "--pull", "never", "--"}, g.Services...)...)
+	if err != nil && action == "restart" {
+		return fmt.Errorf("Compose stopped the group but could not fully start it: %w", err)
+	}
+	return err
+}
