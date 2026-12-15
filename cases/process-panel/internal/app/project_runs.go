@@ -151,6 +151,9 @@ func (p *Panel) StopPreview(ctx context.Context, path string) ([]StopTarget, err
 	if copy == nil {
 		return nil, errors.New("working copy is not saved")
 	}
+	if err := p.reviewComposeStop(ctx, &p.projects.data, copy); err != nil {
+		return nil, err
+	}
 	return p.stopTargets(&p.projects.data, copy, snapshot), nil
 }
 
@@ -163,19 +166,25 @@ func (p *Panel) stopTargets(s *Projects, copy *WorkingCopy, snapshot []Process) 
 			}
 		}
 	}
+	s.applyAssociations(snapshot)
+	sharedProcesses := map[control.Identity]bool{}
+	for _, proc := range snapshot {
+		sharedProcesses[processID(proc)] = shared(proc.Memberships)
+	}
 	targets := []StopTarget{}
 	for _, c := range copy.Components {
-		if running, _ := p.manager.State(c.Identity); running {
+		if running, _ := p.manager.State(c.Identity); running && !sharedProcesses[c.Identity] && p.manager.GroupStopAllowed(c.Identity) {
 			targets = append(targets, StopTarget{Name: c.Name, Identity: c.Identity})
 		}
 	}
-	s.applyAssociations(snapshot)
 	for _, proc := range snapshot {
 		id := processID(proc)
-		if tracked[id] || proc.WorkingCopy != copy.Directory {
+		if tracked[id] || sharedProcesses[id] || !slices.ContainsFunc(proc.Memberships, func(m Membership) bool {
+			return m.Directory == copy.Directory
+		}) {
 			continue
 		}
-		if running, _ := p.manager.State(id); running {
+		if running, _ := p.manager.State(id); running && p.manager.GroupStopAllowed(id) {
 			targets = append(targets, StopTarget{Name: proc.Name, Identity: id})
 		}
 	}
@@ -189,6 +198,32 @@ func (p *Panel) stopTargets(s *Projects, copy *WorkingCopy, snapshot []Process) 
 		return 0
 	})
 	return targets
+}
+
+// A foreground Compose runner can stop all services when signaled.
+func (p *Panel) reviewComposeStop(ctx context.Context, s *Projects, copy *WorkingCopy) error {
+	for _, component := range copy.Components {
+		running, _ := p.manager.State(component.Identity)
+		if !component.Compose || !running {
+			continue
+		}
+		inventory := p.docker.Inventory(ctx)
+		if inventory.DockerError != "" {
+			return errors.New("cannot review the running Compose containers")
+		}
+		for _, container := range inventory.Containers {
+			if container.Group != compose.ProjectName(copy.Directory) || container.State != "running" {
+				continue
+			}
+			config := s.Containers[containerKey(inventory.Scope, container.ID)]
+			directories := append(slices.Clone(config.Directories), copy.Directory)
+			if shared(s.memberships(directories, true)) {
+				return fmt.Errorf("%s is shared. Review individual containers in the group stop", container.Name)
+			}
+		}
+		return nil
+	}
+	return nil
 }
 
 func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAction) error {
@@ -224,6 +259,11 @@ func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAc
 				return errors.New("select a failed or blocked component")
 			}
 			if running, _ := p.manager.State(c.Identity); running {
+				if c.Compose {
+					if err := p.reviewComposeStop(ctx, s, copy); err != nil {
+						return err
+					}
+				}
 				expected := []StopTarget{{Name: c.Name, Identity: c.Identity}}
 				if !slices.Equal(request.Preview, expected) {
 					return errors.New("review the failed process before retrying")
@@ -244,6 +284,9 @@ func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAc
 			return errors.New("unknown project action")
 		}
 		if action != "start" {
+			if err := p.reviewComposeStop(ctx, s, copy); err != nil {
+				return err
+			}
 			if request.Preview == nil || !slices.Equal(request.Preview, p.stopTargets(s, copy, snapshot)) {
 				return errors.New("review the current stop preview before confirming")
 			}
@@ -264,6 +307,9 @@ func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAc
 				if !running && !p.manager.ProjectGroupAlive(c.Identity) && !c.stopPending() {
 					c.ComponentRun = ComponentRun{Status: "queued", ChangedAt: time.Now()}
 				}
+				continue
+			}
+			if running && !slices.ContainsFunc(request.Preview, func(target StopTarget) bool { return target.Identity == c.Identity }) {
 				continue
 			}
 			c.Status, c.Error, c.Attempts, c.ChangedAt = "stopped", "", 0, time.Now()

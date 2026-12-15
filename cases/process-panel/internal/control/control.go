@@ -314,6 +314,14 @@ func (m *Manager) launch(p Parameters, projectGroup bool) (Identity, error) {
 		prepareCommand(cmd)
 	}
 	cmd.Dir = p.Directory
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
+		case "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID":
+		default:
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
@@ -366,21 +374,36 @@ func (m *Manager) State(id Identity) (running, intentional bool) {
 	return running, record.intentional
 }
 
-func (m *Manager) stop(id Identity, force, confirmed bool) (stopErr error) {
+func (m *Manager) checkStopProtection(id Identity, panelLaunched bool) error {
 	if protected(id) {
 		return fmt.Errorf("%w: protected process or unavailable ancestry", ErrForbidden)
 	}
-	m.mu.Lock()
-	record, managed := m.items[id]
-	panelLaunched := managed && record.panelLaunched
-	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
-	m.mu.Unlock()
 	service, err := m.systemService(id.PID)
 	if err != nil {
 		return fmt.Errorf("%w: cannot inspect system services", ErrForbidden)
 	}
 	if service && !(panelLaunched && samePanelService(id.PID)) {
 		return fmt.Errorf("%w: system service", ErrForbidden)
+	}
+	return nil
+}
+
+func (m *Manager) GroupStopAllowed(id Identity) bool {
+	m.mu.Lock()
+	record := m.items[id]
+	launched := record != nil && record.panelLaunched
+	m.mu.Unlock()
+	return record != nil && m.checkStopProtection(id, launched) == nil
+}
+
+func (m *Manager) stop(id Identity, force, confirmed bool) (stopErr error) {
+	m.mu.Lock()
+	record, managed := m.items[id]
+	panelLaunched := managed && record.panelLaunched
+	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
+	m.mu.Unlock()
+	if err := m.checkStopProtection(id, panelLaunched); err != nil {
+		return err
 	}
 	if !managed {
 		if !confirmed {

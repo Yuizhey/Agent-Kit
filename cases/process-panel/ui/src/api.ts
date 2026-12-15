@@ -1,4 +1,9 @@
+export type Membership = { projectId: string, project: string, directory: string, confirmed: boolean }
+
 export type Process = {
+  agent?: string
+  session?: string
+  memberships?: Membership[]
   pid: number
   name: string
   parentPid: number
@@ -71,7 +76,7 @@ export type Component = ComponentSettings & {
 }
 export type Suggestion = { command: string, parameters?: Parameters, compose?: boolean }
 export type WorkingCopy = { directory: string, stopError?: string, components: Component[] | null, suggestions: Suggestion[] | null }
-export type Projects = { projects: { id: string, name: string, copies: WorkingCopy[] }[] | null, watches: string[] | null }
+export type Projects = { containers?: Record<string, { managed: boolean, directories: string[] | null }>, projects: { id: string, name: string, copies: WorkingCopy[] }[] | null, watches: string[] | null }
 export type StopTarget = { name: string, identity: Identity }
 
 export function readProjects() { return request<Projects>('/api/projects') }
@@ -110,6 +115,7 @@ export type ComposeGroup = {
 }
 
 export type DockerSnapshot = {
+  scope?: string
   containers: DockerContainer[]
   groups: ComposeGroup[]
   dockerError?: string
@@ -129,3 +135,31 @@ export function dockerAction(target: DockerActionTarget, action: DockerAction) {
     body: JSON.stringify({ confirmed: true, revision }),
   })
 }
+
+export type StopScope = { kind: 'all' | 'copy' | 'project' | 'agent' | 'session', value: string, agent?: string }
+export type GroupTarget = { key: string, name: string, compose?: string, shared: boolean, pinned: boolean, force?: boolean }
+export type GroupPreview = { targets: GroupTarget[], dockerScope?: string, dockerError?: string }
+
+export function readGroupPreview(scope: StopScope) {
+  const params = new URLSearchParams({ kind: scope.kind, value: scope.value })
+  if (scope.agent) params.set('agent', scope.agent)
+  return request<GroupPreview>(`/api/group-stop?${params}`)
+}
+
+export function stopGroup(scope: StopScope, preview: GroupPreview, selected: string[]) {
+  return request('/api/group-stop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope, preview, selected, confirmed: true }),
+  })
+}
+
+export function pinGroupTarget(key: string, pinned: boolean) {
+  return request('/api/group-stop/pin', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key, pinned }),
+  })
+}
+
+export function readDocker() { return request<DockerSnapshot>('/api/docker') }

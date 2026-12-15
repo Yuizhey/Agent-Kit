@@ -255,3 +255,7 @@ func (g Group) checkStartServices(model []byte) (bool, error) {
 	}
 	return len(g.Services) == len(config.Services), nil
 }
+
+func (g Group) HasContainer(id string) bool {
+	return slices.Contains(g.members, id)
+}

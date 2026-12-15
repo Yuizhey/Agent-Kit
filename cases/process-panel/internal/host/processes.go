@@ -40,18 +40,6 @@ func (Processes) List(ctx context.Context) ([]app.Process, error) {
 		started, _ := p.CreateTimeWithContext(ctx)
 		cwd, _ := p.CwdWithContext(ctx)
 		command, _ := p.CmdlineWithContext(ctx)
-		source := "Unknown"
-		if parentProcess, err := process.NewProcessWithContext(ctx, parent); err == nil {
-			if parentName, err := parentProcess.NameWithContext(ctx); err == nil {
-				lower := strings.ToLower(parentName)
-				switch {
-				case strings.Contains(lower, "codex"), strings.Contains(lower, "claude"):
-					source = "Agent (" + parentName + ")"
-				case strings.Contains(lower, "terminal"), strings.Contains(lower, "iterm"), lower == "bash", lower == "zsh", lower == "fish", strings.Contains(lower, "powershell"):
-					source = "Terminal"
-				}
-			}
-		}
 		lower := strings.ToLower(name + " " + command)
 		development := false
 		for _, term := range []string{"node", "npm", "vite", "python", "ruby", "go run", "cargo", "java", "worker", "process-fixture"} {
@@ -64,8 +52,9 @@ func (Processes) List(ctx context.Context) ([]app.Process, error) {
 		if ports == nil {
 			ports = []uint32{}
 		}
-		snapshot = append(snapshot, app.Process{PID: p.Pid, Name: name, ParentPID: parent, StartedAt: started, WorkingDirectory: cwd, Command: command, LaunchSource: source, LikelyDevelopment: development, Ports: ports})
+		snapshot = append(snapshot, app.Process{PID: p.Pid, Name: name, ParentPID: parent, StartedAt: started, WorkingDirectory: cwd, Command: command, LaunchSource: "Unknown", LikelyDevelopment: development, Ports: ports})
 	}
+	attributeProcesses(ctx, processes, snapshot)
 	slices.SortFunc(snapshot, func(a, b app.Process) int { return int(a.PID) - int(b.PID) })
 	return snapshot, nil
 }

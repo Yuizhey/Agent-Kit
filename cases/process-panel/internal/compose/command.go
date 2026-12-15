@@ -46,10 +46,13 @@ func Foreground(parameters control.Parameters) bool {
 	return true
 }
 
-func Scoped(parameters control.Parameters, workingCopy string) control.Parameters {
+func ProjectName(workingCopy string) string {
 	directoryHash := sha256.Sum256([]byte(workingCopy))
-	project := fmt.Sprintf("process-panel-%x", directoryHash[:12])
-	prefix := []string{"--project-name", project}
+	return fmt.Sprintf("process-panel-%x", directoryHash[:12])
+}
+
+func Scoped(parameters control.Parameters, workingCopy string) control.Parameters {
+	prefix := []string{"--project-name", ProjectName(workingCopy)}
 	executable := strings.TrimSuffix(strings.ToLower(filepath.Base(parameters.Executable)), ".exe")
 	if executable == "docker" {
 		parameters.Args = append([]string{"compose"}, append(prefix, parameters.Args[1:]...)...)
