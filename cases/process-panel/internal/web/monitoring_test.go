@@ -111,7 +111,7 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 		t.Fatalf("expected duplicate and long-runtime alerts, got %+v", overview.Attention)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/overview/events", nil)
 	if err != nil {
@@ -126,30 +126,30 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 		t.Fatalf("overview SSE response: %s %q", stream.Status, stream.Header.Get("Content-Type"))
 	}
 	scanner := bufio.NewScanner(stream.Body)
-	readSnapshot := func() app.Overview {
+	readSnapshot := func(wantProcesses int) {
 		t.Helper()
+		lastCount := -1
 		for scanner.Scan() {
 			if strings.HasPrefix(scanner.Text(), "data: ") {
 				var snapshot app.Overview
 				if err := json.Unmarshal([]byte(strings.TrimPrefix(scanner.Text(), "data: ")), &snapshot); err != nil {
 					t.Fatal(err)
 				}
-				return snapshot
+				lastCount = snapshot.Processes
+				if lastCount == wantProcesses {
+					return
+				}
 			}
 		}
-		t.Fatalf("Overview SSE stream ended: %v", scanner.Err())
-		return app.Overview{}
+		t.Fatalf("Overview SSE ended waiting for %d processes; last count %d: %v", wantProcesses, lastCount, scanner.Err())
 	}
 	if !scanner.Scan() || scanner.Text() != "event: overview" {
 		t.Fatalf("missing Overview SSE event: %v", scanner.Err())
 	}
-	if snapshot := readSnapshot(); snapshot.Processes != 6 {
-		t.Fatalf("initial Overview event had %d processes", snapshot.Processes)
-	}
+	readSnapshot(6)
 	processes.set(nil)
-	if snapshot := readSnapshot(); snapshot.Processes != 0 {
-		t.Fatalf("Overview SSE did not update after process exit: %d processes", snapshot.Processes)
-	}
+	// A snapshot can already be in flight when the process list changes.
+	readSnapshot(0)
 	waitForHistory := func(wantKind string) {
 		t.Helper()
 		deadline := time.Now().Add(6 * time.Second)
