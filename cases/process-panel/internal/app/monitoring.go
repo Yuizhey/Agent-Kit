@@ -439,8 +439,10 @@ func trackSessionLeftovers(before, after Overview) []Attention {
 		owner := process.AgentProcess
 		_, ownerObserved := previous[owner]
 		_, ownerAlive := current[owner]
-		if !ownerObserved || ownerAlive || process.Session == "" ||
-			process.Agent != child.Agent || process.Session != child.Session {
+		// After reparenting, the host may no longer be able to read the child's session.
+		conflictingAgent := child.Agent != "" && child.Agent != process.Agent
+		conflictingSession := child.Session != "" && child.Session != process.Session
+		if !ownerObserved || ownerAlive || process.Session == "" || conflictingAgent || conflictingSession {
 			continue
 		}
 		alert := Attention{

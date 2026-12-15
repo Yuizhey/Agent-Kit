@@ -8,7 +8,7 @@ const notificationOptions: { key: keyof NotificationPreferences, label: string }
   { key: 'serverExit', label: 'Unexpected server exits' },
   { key: 'projectStartFailure', label: 'Failed project starts' },
   { key: 'highMemory', label: 'High memory use (1 GiB per development process or container)' },
-  { key: 'sessionLeftover', label: 'Processes left by confirmed agent sessions' },
+  { key: 'sessionLeftover', label: 'Processes left after a coding agent exits' },
 ]
 
 export function BackgroundSettings() {

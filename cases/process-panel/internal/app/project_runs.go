@@ -544,13 +544,12 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 					return true
 				}
 			}
-			var err error
-			if c.GroupStopRevision != "" {
-				err = p.manager.StopReviewed(c.Identity, control.ReviewedStopForcesPID, c.GroupStopRevision)
-			} else {
-				err = p.manager.Stop(c.Identity, false, false)
+			revision := c.GroupStopRevision
+			if revision == "" {
+				// Automatic cleanup has permission to stop only the component itself.
+				revision = control.GroupRevision(nil)
 			}
-			if err != nil {
+			if err := p.manager.StopReviewed(c.Identity, control.ReviewedStopForcesPID, revision); err != nil {
 				c.Error = err.Error()
 				c.Status, c.Restart = "stop failed", false
 			} else {

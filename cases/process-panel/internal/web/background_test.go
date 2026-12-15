@@ -100,6 +100,7 @@ func TestBackgroundPreferencesAndNotificationsWithoutBrowser(t *testing.T) {
 	}
 
 	leftover.ParentPID, leftover.ParentStartedAt, leftover.AgentProcess = 1, 0, app.ProcessID{}
+	leftover.Agent, leftover.Session = "", ""
 	processes.set([]app.Process{leftover, {PID: 901, StartedAt: 2000, Name: "worker", LikelyDevelopment: true, MemoryBytes: 2 << 30}})
 	expected := map[string]string{
 		"server-exit":      "fixture-server (PID 900) exited.",
