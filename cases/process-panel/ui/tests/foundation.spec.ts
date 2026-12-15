@@ -224,7 +224,9 @@ test('shows Docker availability and controls containers, Compose groups, and log
               emit('ready', {})
               emit('line', { text: 'ready for requests', stderr: false })
               emit('line', { text: 'fixture diagnostic', stderr: true })
-              emit('end', {})
+            })
+            window.addEventListener('docker-log-lines', event => {
+              for (const text of (event as CustomEvent<string[]>).detail) emit('line', { text, stderr: true })
             })
           } else {
             return new NativeEventSource(path)
@@ -243,7 +245,7 @@ test('shows Docker availability and controls containers, Compose groups, and log
     await page.goto(url + '/#docker')
     await page.reload()
     const containers = page.getByRole('table', { name: 'Containers' })
-    const groups = page.getByRole('table', { name: 'Compose groups' })
+    const groups = page.getByRole('table', { name: 'Docker Compose groups' })
     await expect(groups.getByRole('button', { name: 'Restart…' })).toBeDisabled()
     await page.evaluate(() => window.dispatchEvent(new Event('compose-available')))
     const start = containers.getByRole('button', { name: 'Start…' })
@@ -278,6 +280,14 @@ test('shows Docker availability and controls containers, Compose groups, and log
     await page.getByLabel('Pause scrolling').check()
     await page.getByRole('button', { name: 'Copy line' }).click()
     await expect(page.locator('body')).toHaveAttribute('data-copied-line', 'fixture diagnostic')
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('docker-log-lines', {
+      detail: Array.from({ length: 30 }, (_, index) => `Diagnostic ${index}`),
+    })))
+    await expect(page.getByText('Diagnostic 29', { exact: true })).toBeVisible()
+    const outputRegion = page.getByRole('region', { name: 'Log output' })
+    expect(await outputRegion.evaluate(node => node.scrollTop)).toBe(0)
+    await page.getByLabel('Pause scrolling').uncheck()
+    await expect.poll(() => outputRegion.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2)
     await page.getByRole('button', { name: 'Close logs' }).click()
     await expect(page.getByRole('heading', { name: 'Logs for test-web' })).toHaveCount(0)
   } finally {

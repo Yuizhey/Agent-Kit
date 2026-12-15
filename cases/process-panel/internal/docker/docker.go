@@ -43,6 +43,8 @@ type Snapshot struct {
 	ComposeError string      `json:"composeError,omitempty"`
 }
 
+var ErrConfirmationRequired = errors.New("confirm the Docker action")
+
 type Service struct {
 	actionMu sync.Mutex
 }
@@ -85,8 +87,8 @@ func (s *Service) Snapshot(ctx context.Context) Snapshot {
 		snapshot.DockerError = err.Error()
 		return snapshot
 	}
-	snapshot.Groups = groups(list.Items)
-	if err := composeVersion(ctx, host); err != nil {
+	snapshot.Groups = groups(host, list.Items)
+	if _, err := composeStartOptions(ctx, host); err != nil {
 		snapshot.ComposeError = err.Error()
 	}
 	for _, item := range list.Items {
@@ -128,7 +130,10 @@ func containerActions(state string) []string {
 
 var fullContainerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-func (s *Service) ContainerAction(ctx context.Context, id, action string) error {
+func (s *Service) ContainerAction(ctx context.Context, id, action string, confirmed bool) error {
+	if !confirmed {
+		return ErrConfirmationRequired
+	}
 	if !fullContainerID.MatchString(id) {
 		return errors.New("invalid container ID")
 	}

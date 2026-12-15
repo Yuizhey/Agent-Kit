@@ -116,8 +116,14 @@ export type DockerSnapshot = {
   composeError?: string
 }
 
-export function dockerAction(kind: 'containers' | 'groups', target: string, action: DockerAction, revision?: string) {
-  return request<Record<string, never>>(`/api/docker/${kind}/${encodeURIComponent(target)}/${action}`, {
+export type DockerActionTarget =
+  | { kind: 'containers', id: string }
+  | { kind: 'groups', name: string, revision: string }
+
+export function dockerAction(target: DockerActionTarget, action: DockerAction) {
+  const name = target.kind === 'groups' ? target.name : target.id
+  const revision = target.kind === 'groups' ? target.revision : undefined
+  return request<Record<string, never>>(`/api/docker/${target.kind}/${encodeURIComponent(name)}/${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ confirmed: true, revision }),

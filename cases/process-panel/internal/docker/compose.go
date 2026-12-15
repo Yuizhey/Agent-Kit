@@ -33,7 +33,7 @@ type Group struct {
 
 var composeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
-func groups(items []container.Summary) []Group {
+func groups(host string, items []container.Summary) []Group {
 	byName := map[string]*Group{}
 	for _, item := range items {
 		labels := item.Labels
@@ -69,7 +69,7 @@ func groups(items []container.Summary) []Group {
 		slices.Sort(group.Services)
 		slices.Sort(group.members)
 		hash := sha256.New()
-		for _, fields := range [][]string{{group.Name, group.Directory}, group.Files, group.envFiles, group.members} {
+		for _, fields := range [][]string{{host, group.Name, group.Directory}, group.Files, group.envFiles, group.members} {
 			for _, field := range fields {
 				fmt.Fprintf(hash, "%q\n", field)
 			}
@@ -115,16 +115,24 @@ func composeCommand(ctx context.Context, host string, args ...string) *exec.Cmd 
 	return cmd
 }
 
-func composeVersion(ctx context.Context, host string) error {
+func composeStartOptions(ctx context.Context, host string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := composeCommand(ctx, host, "version").Run(); err != nil {
-		return fmt.Errorf("Docker Compose unavailable: %w", err)
+	help, err := composeCommand(ctx, host, "start", "--help").Output()
+	if err != nil {
+		return nil, fmt.Errorf("Docker Compose unavailable: %w", err)
 	}
-	return nil
+	// Older Compose releases apply dependency readiness during start but have no final health wait.
+	if strings.Contains(string(help), "--wait-timeout") {
+		return []string{"--wait", "--wait-timeout", "90"}, nil
+	}
+	return nil, nil
 }
 
-func (s *Service) GroupAction(ctx context.Context, name, revision, action string) error {
+func (s *Service) GroupAction(ctx context.Context, name, revision, action string, confirmed bool) error {
+	if !confirmed {
+		return ErrConfirmationRequired
+	}
 	if !slices.Contains([]string{"start", "stop", "restart"}, action) {
 		return errors.New("unknown Compose action")
 	}
@@ -141,7 +149,7 @@ func (s *Service) GroupAction(ctx context.Context, name, revision, action string
 	if err != nil {
 		return err
 	}
-	for _, group := range groups(list.Items) {
+	for _, group := range groups(host, list.Items) {
 		if group.Name != name {
 			continue
 		}
@@ -157,7 +165,7 @@ func (s *Service) GroupAction(ctx context.Context, name, revision, action string
 }
 
 func (g Group) run(ctx context.Context, host, action string) error {
-	base := []string{"--project-name", g.Name, "--project-directory", g.Directory}
+	base := []string{"--profile", "*", "--project-name", g.Name, "--project-directory", g.Directory}
 	for _, file := range g.Files {
 		base = append(base, "--file", file)
 	}
@@ -174,7 +182,11 @@ func (g Group) run(ctx context.Context, host, action string) error {
 		return nil
 	}
 	// Check the configuration before a restart stops any containers.
-	if err := run("config", "--quiet"); err != nil {
+	options, err := composeStartOptions(ctx, host)
+	if err != nil {
+		return err
+	}
+	if err := run(append([]string{"config", "--quiet", "--"}, g.Services...)...); err != nil {
 		return err
 	}
 	if action == "stop" || action == "restart" {
@@ -183,7 +195,7 @@ func (g Group) run(ctx context.Context, host, action string) error {
 		}
 	}
 	// Compose applies dependency conditions while bringing services back up.
-	err := run(append([]string{"up", "--wait", "--wait-timeout", "90", "--no-recreate", "--no-build", "--pull", "never", "--"}, g.Services...)...)
+	err = run(slices.Concat([]string{"start"}, options, []string{"--"}, g.Services)...)
 	if err != nil && action == "restart" {
 		return fmt.Errorf("Compose stopped the group but could not fully start it: %w", err)
 	}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { dockerAction, type DockerAction, type DockerContainer, type DockerSnapshot } from '../api'
+import { dockerAction, type DockerAction, type DockerActionTarget, type DockerContainer, type DockerSnapshot } from '../api'
 import { Button } from './button'
 import { LogOutput, type LogLine } from './log-output'
 
@@ -24,12 +24,12 @@ export function DockerView() {
     return () => source.close()
   }, [])
 
-  const act = async (kind: 'containers' | 'groups', target: string, label: string, action: DockerAction, summary: string, revision?: string) => {
+  const act = async (target: DockerActionTarget, action: DockerAction, label: string, summary: string) => {
     if (!window.confirm(`${actionLabels[action]} ${label}?\n${summary}`)) return
     setBusy(true)
     setMessage(undefined)
     try {
-      await dockerAction(kind, target, action, revision)
+      await dockerAction(target, action)
       setMessage({ text: `${actionLabels[action]} completed for ${label}.` })
     } catch (error) {
       setMessage({ text: error instanceof Error ? error.message : 'Docker action failed.', error: true })
@@ -58,7 +58,7 @@ export function DockerView() {
             <td><div className="docker-actions">
               <Button aria-pressed={selected === item.id} onClick={() => setSelected(item.id)}>Logs</Button>
               {item.actions.map(action => <Button key={action} disabled={busy || disconnected}
-                onClick={() => void act('containers', item.id, item.name, action, 'This action applies to one container.')}>
+                onClick={() => void act({ kind: 'containers', id: item.id }, action, item.name, 'This action applies to one container.')}>
                 {actionLabels[action]}…
               </Button>)}
             </div></td>
@@ -67,22 +67,22 @@ export function DockerView() {
       </section>
       {container && <ContainerLogs key={container.id} container={container} close={() => setSelected('')} />}
       <section className="card">
-        <div className="card-header"><h2>Compose groups</h2></div>
+        <div className="card-header"><h2>Docker Compose groups</h2></div>
         {snapshot.composeError && <p className="settings-body" role="status">{snapshot.composeError}</p>}
-        {snapshot.groups.length ? <div className="table-scroll"><table aria-label="Compose groups">
+        {snapshot.groups.length ? <div className="table-scroll"><table aria-label="Docker Compose groups">
           <thead><tr><th scope="col">Group</th><th scope="col">Services</th><th scope="col">Actions</th></tr></thead>
           <tbody>{snapshot.groups.map(group => <tr key={group.name}>
             <td><strong>{group.name}</strong><div className="docker-detail">{group.directory}</div></td>
             <td>{group.services.join(', ')}</td>
             <td>{group.error ? <span>{group.error}</span> : <div className="docker-actions">
               {groupActions.map(action => <Button key={action} disabled={busy || disconnected || !!snapshot.composeError}
-                onClick={() => void act('groups', group.name, group.name, action,
-                  `Services: ${group.services.join(', ')}\nCompose files:\n${group.files.join('\n')}`, group.revision)}>
+                onClick={() => void act({ kind: 'groups', name: group.name, revision: group.revision }, action, group.name,
+                  `Services: ${group.services.join(', ')}\nCompose files:\n${group.files.join('\n')}`)}>
                 {actionLabels[action]}…
               </Button>)}
             </div>}</td>
           </tr>)}</tbody>
-        </table></div> : <p className="settings-body">No Compose groups found.</p>}
+        </table></div> : <p className="settings-body">No Docker Compose groups found.</p>}
       </section>
     </>}
   </div>
@@ -92,24 +92,35 @@ function ContainerLogs({ container, close }: { container: DockerContainer, close
   const [lines, setLines] = useState<LogLine[]>([])
   const [status, setStatus] = useState('')
   const [retry, setRetry] = useState(0)
+  const [ended, setEnded] = useState(false)
 
   useEffect(() => {
     setLines([])
     setStatus('Connecting to container logs…')
+    setEnded(false)
     const source = new EventSource(`/api/docker/containers/${container.id}/logs`)
     let id = 0
     source.addEventListener('ready', () => setStatus(''))
     source.addEventListener('line', event => {
       const line = { ...(JSON.parse(event.data) as LogLine), id: id++ }
-      setLines(previous => [...previous.slice(-1999), line])
+      setLines(previous => {
+        let start = previous.length
+        let chars = line.text.length
+        while (start > 0 && previous.length - start < 1999 && chars + previous[start - 1].text.length <= 2_000_000) {
+          chars += previous[--start].text.length
+        }
+        return [...previous.slice(start), line]
+      })
     })
     source.addEventListener('end', event => {
       source.close()
+      setEnded(true)
       const result = JSON.parse(event.data) as { error?: string }
       setStatus(result.error ? `Logs unavailable. ${result.error}` : 'Log stream ended.')
     })
     source.onerror = () => {
       source.close()
+      setEnded(true)
       setStatus('Log connection lost.')
     }
     return () => source.close()
@@ -122,7 +133,7 @@ function ContainerLogs({ container, close }: { container: DockerContainer, close
     </div>
     <div className="settings-body">
       {status && <p role="status">{status}</p>}
-      {status && !status.startsWith('Connecting') && <Button onClick={() => setRetry(value => value + 1)}>Reconnect logs</Button>}
+      {ended && <Button onClick={() => setRetry(value => value + 1)}>Reconnect logs</Button>}
       <LogOutput lines={lines} />
     </div>
   </section>

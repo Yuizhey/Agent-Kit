@@ -2,7 +2,6 @@ package web
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -78,12 +77,10 @@ func projectRoutes(api *http.ServeMux, panel *app.Panel) {
 		return panel.RunProject(r.Context(), r.PathValue("action"), value)
 	}, panel))
 	api.HandleFunc("GET /api/projects/events", func(w http.ResponseWriter, r *http.Request) {
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "Streaming unavailable", http.StatusInternalServerError)
+		stream := openEvents(w)
+		if stream == nil {
 			return
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 		var previous string
@@ -97,11 +94,10 @@ func projectRoutes(api *http.ServeMux, panel *app.Panel) {
 				return
 			}
 			if string(data) != previous {
-				if _, err := fmt.Fprintf(w, "event: projects\ndata: %s\n\n", data); err != nil {
+				if err := stream.sendJSON("projects", data); err != nil {
 					return
 				}
 				previous = string(data)
-				flusher.Flush()
 			}
 			select {
 			case <-r.Context().Done():

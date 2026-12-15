@@ -2,7 +2,7 @@ package web
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -16,14 +16,14 @@ func dockerRoutes(api *http.ServeMux, service *docker.Service) {
 		writeJSON(w, service.Snapshot(r.Context()))
 	})
 	api.HandleFunc("GET /api/docker/events", func(w http.ResponseWriter, r *http.Request) {
-		send := dockerEvents(w)
-		if send == nil {
+		stream := openEvents(w)
+		if stream == nil {
 			return
 		}
 		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
 		for {
-			if err := send("docker", service.Snapshot(r.Context())); err != nil {
+			if err := stream.send("docker", service.Snapshot(r.Context())); err != nil {
 				return
 			}
 			select {
@@ -34,30 +34,23 @@ func dockerRoutes(api *http.ServeMux, service *docker.Service) {
 		}
 	})
 	api.HandleFunc("GET /api/docker/containers/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
-		var send func(string, any) error
+		stream := openEvents(w)
+		if stream == nil {
+			return
+		}
 		err := service.StreamLogs(r.Context(), r.PathValue("id"), func() error {
-			send = dockerEvents(w)
-			if send == nil {
-				return io.ErrClosedPipe
-			}
-			return send("ready", struct{}{})
+			return stream.send("ready", struct{}{})
 		}, func(line docker.LogLine) error {
-			return send("line", line)
+			return stream.send("line", line)
 		})
 		if r.Context().Err() != nil {
 			return
-		}
-		if send == nil {
-			send = dockerEvents(w)
-			if send == nil {
-				return
-			}
 		}
 		message := ""
 		if err != nil {
 			message = err.Error()
 		}
-		_ = send("end", struct {
+		_ = stream.send("end", struct {
 			Error string `json:"error,omitempty"`
 		}{message})
 	})
@@ -72,19 +65,23 @@ func dockerRoutes(api *http.ServeMux, service *docker.Service) {
 			Revision  string `json:"revision"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-		if decoder.Decode(&payload) != nil || decoder.Decode(new(any)) != io.EOF || !payload.Confirmed {
-			http.Error(w, "Confirm the Docker action", http.StatusBadRequest)
+		if decoder.Decode(&payload) != nil || decoder.Decode(new(any)) != io.EOF {
+			http.Error(w, "Invalid Docker action request", http.StatusBadRequest)
 			return
 		}
 		var err error
 		target, action := r.PathValue("target"), r.PathValue("action")
 		switch r.PathValue("kind") {
 		case "containers":
-			err = service.ContainerAction(r.Context(), target, action)
+			err = service.ContainerAction(r.Context(), target, action, payload.Confirmed)
 		case "groups":
-			err = service.GroupAction(r.Context(), target, payload.Revision, action)
+			err = service.GroupAction(r.Context(), target, payload.Revision, action, payload.Confirmed)
 		default:
 			http.NotFound(w, r)
+			return
+		}
+		if errors.Is(err, docker.ErrConfirmationRequired) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if err != nil {
@@ -93,24 +90,4 @@ func dockerRoutes(api *http.ServeMux, service *docker.Service) {
 		}
 		writeJSON(w, struct{}{})
 	})
-}
-
-func dockerEvents(w http.ResponseWriter) func(string, any) error {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "Streaming unavailable", http.StatusInternalServerError)
-		return nil
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	return func(event string, value any) error {
-		data, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
-			return err
-		}
-		flusher.Flush()
-		return nil
-	}
 }

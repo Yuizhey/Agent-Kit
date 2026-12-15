@@ -25,6 +25,7 @@ import (
 const dockerFixture = `
 services:
   upstream:
+    profiles: [test]
     image: python:3.13-slim
     stop_grace_period: 1s
     command: ["sh", "-c", "sleep 2 && exec python -m http.server 8080"]
@@ -46,7 +47,7 @@ services:
         python -c "import urllib.request; urllib.request.urlopen('http://upstream:8080/')"
         echo 'upstream ready'
         echo 'fixture diagnostic' >&2
-        while true; do sleep 1; echo 'live tick'; done &
+        python -c "print('a' * 16383 + chr(233) + 'b' * 4096)"
         exec python -m http.server 8080
     ports:
       - "127.0.0.1::8080"
@@ -55,6 +56,10 @@ services:
       interval: 1s
       timeout: 1s
       retries: 15
+  unused:
+    image: python:3.13-slim
+    profiles: [manual]
+    command: ["sleep", "60"]
 `
 
 func TestDockerComposeGroupThroughHTTP(t *testing.T) {
@@ -68,7 +73,7 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 	}
 	name := fmt.Sprintf("panel-test-%d-%d", os.Getpid(), time.Now().UnixNano())
 	compose := func(ctx context.Context, args ...string) error {
-		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-p", name, "-f", path}, args...)...)
+		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "--profile", "test", "-p", name, "-f", path}, args...)...)
 		cmd.Dir = dir
 		output, err := cmd.CombinedOutput()
 		if err != nil {
@@ -85,7 +90,7 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
-	if err := compose(ctx, "create", "--pull", "missing"); err != nil {
+	if err := compose(ctx, "create", "--pull", "missing", "upstream", "web"); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(web.Handler(app.New(dockerTestProcesses{}, nil), fstest.MapFS{}))
@@ -130,6 +135,9 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 		}
 		var upstream, downstream docker.Container
 		for _, container := range result.Containers {
+			if container.Name == name+"-unused-1" {
+				t.Fatal("group action created an unselected service")
+			}
 			switch container.Name {
 			case name + "-upstream-1":
 				upstream = container
@@ -157,7 +165,7 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 	act("groups/"+name, "start", map[string]any{"confirmed": true, "revision": "stale"}, http.StatusConflict)
 	approved := map[string]any{"confirmed": true, "revision": group.Revision}
 	act("groups/"+name, "start", approved, http.StatusOK)
-	assertReady := func() {
+	assertReady := func() string {
 		t.Helper()
 		_, upstream, downstream := snapshot()
 		if upstream.State != "running" || downstream.State != "running" || downstream.Usage == nil || downstream.Usage.MemoryBytes == 0 || downstream.Usage.CPUPercent == nil {
@@ -179,8 +187,9 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("published port returned %s", response.Status)
 		}
+		return published
 	}
-	assertReady()
+	published := assertReady()
 	logCtx, stopLogs := context.WithTimeout(ctx, 10*time.Second)
 	defer stopLogs()
 	req, err := http.NewRequestWithContext(logCtx, http.MethodGet, server.URL+"/api/docker/containers/"+downstream.ID+"/logs", nil)
@@ -195,9 +204,20 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 	if stream.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("unexpected log content type: %s", stream.Header.Get("Content-Type"))
 	}
+	// This access log line can only appear after the SSE connection opens.
+	hit, err := http.NewRequestWithContext(logCtx, http.MethodGet, "http://"+published+"/live-log-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hitResponse, err := server.Client().Do(hit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hitResponse.Body.Close()
 	logs := bufio.NewScanner(stream.Body)
 	var output bytes.Buffer
-	sawReady, sawDiagnostic, tickCount := false, false, 0
+	sawReady, sawDiagnostic, sawLive, sawLong := false, false, false, false
+	longLine := strings.Repeat("a", 16383) + "é" + strings.Repeat("b", 4096)
 	for logs.Scan() {
 		line := logs.Text()
 		output.WriteString(line + "\n")
@@ -210,15 +230,14 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 		}
 		sawReady = sawReady || entry.Text == "upstream ready"
 		sawDiagnostic = sawDiagnostic || (entry.Text == "fixture diagnostic" && entry.Stderr)
-		if entry.Text == "live tick" {
-			tickCount++
-		}
-		if sawReady && sawDiagnostic && tickCount >= 4 {
+		sawLive = sawLive || (strings.Contains(entry.Text, "GET /live-log-test") && entry.Stderr)
+		sawLong = sawLong || entry.Text == longLine
+		if sawReady && sawDiagnostic && sawLive && sawLong {
 			break
 		}
 	}
-	if !sawReady || !sawDiagnostic || tickCount < 4 {
-		t.Fatalf("expected live and historical log output, got %s (%v)", output.String(), logs.Err())
+	if !sawReady || !sawDiagnostic || !sawLive || !sawLong {
+		t.Fatalf("missing logs (startup=%t stderr=%t live=%t long=%t): %.1024s (%v)", sawReady, sawDiagnostic, sawLive, sawLong, output.String(), logs.Err())
 	}
 	stopLogs()
 	act("containers/"+downstream.ID, "stop", map[string]any{}, http.StatusBadRequest)

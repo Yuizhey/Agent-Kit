@@ -62,40 +62,43 @@ func (s *Service) StreamLogs(ctx context.Context, id string, ready func() error,
 }
 
 type logWriter struct {
-	pending []byte
-	stderr  bool
-	emit    func(LogLine) error
+	pending   []byte
+	truncated bool
+	stderr    bool
+	emit      func(LogLine) error
 }
 
 func (w *logWriter) Write(data []byte) (int, error) {
-	const maxLine = 16 * 1024
+	const maxLine = 256 * 1024
 	size := len(data)
 	for len(data) > 0 {
-		chunk := data[:min(len(data), maxLine-len(w.pending))]
-		if newline := bytes.IndexByte(chunk, '\n'); newline >= 0 {
-			w.pending = append(w.pending, chunk[:newline]...)
-			if err := w.flush(); err != nil {
-				return 0, err
-			}
-			data = data[newline+1:]
-			continue
-		}
-		w.pending = append(w.pending, chunk...)
-		data = data[len(chunk):]
-		if len(w.pending) == maxLine {
-			if err := w.flush(); err != nil {
+		line, rest, complete := bytes.Cut(data, []byte{'\n'})
+		keep := min(len(line), maxLine-len(w.pending))
+		w.pending = append(w.pending, line[:keep]...)
+		w.truncated = w.truncated || keep < len(line)
+		if complete {
+			if err := w.emitLine(); err != nil {
 				return 0, err
 			}
 		}
+		data = rest
 	}
 	return size, nil
+}
+
+func (w *logWriter) emitLine() error {
+	text := string(bytes.TrimSuffix(w.pending, []byte{'\r'}))
+	if w.truncated {
+		text += " [line truncated]"
+	}
+	w.pending = w.pending[:0]
+	w.truncated = false
+	return w.emit(LogLine{Text: text, Stderr: w.stderr})
 }
 
 func (w *logWriter) flush() error {
 	if len(w.pending) == 0 {
 		return nil
 	}
-	err := w.emit(LogLine{Text: string(bytes.TrimSuffix(w.pending, []byte{'\r'})), Stderr: w.stderr})
-	w.pending = w.pending[:0]
-	return err
+	return w.emitLine()
 }
