@@ -22,7 +22,7 @@ export type Process = {
 
 export type HistoryEvent = { pid: number, startedAt: number, name: string, project?: string, launchSource: string, kind: 'started' | 'exited', at: string }
 export type ResourceSample = { at: string, cpuPercent: number, memoryBytes: number }
-export type ProjectResource = { id: string, name: string, processes: number, cpuPercent: number, memoryBytes: number }
+export type ProjectResource = { id: string, name: string, active: boolean, processes: number, cpuPercent: number, memoryBytes: number }
 export type Attention = { kind: string, title: string, detail: string, suggestion: string, pid?: number, startedAt?: number, containerId?: string }
 export type Overview = {
   at: string, cpuPercent: number, memoryBytes: number, activeProjects: number, processes: number,

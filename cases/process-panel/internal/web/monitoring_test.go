@@ -78,6 +78,9 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 	if overview.Processes != 3 || overview.ActiveProjects != 1 || overview.OccupiedPorts != 2 || len(overview.UnassignedProcesses) != 1 || overview.MemoryBytes != 3584 {
 		t.Fatalf("unexpected Overview aggregation: %+v", overview)
 	}
+	if len(overview.Projects) != 1 || !overview.Projects[0].Active || overview.Projects[0].Processes != 2 {
+		t.Fatalf("active project resources were not grouped: %+v", overview.Projects)
+	}
 	var duplicates, longRuntimes int
 	for _, item := range overview.Attention {
 		if item.Kind == "duplicate-server" {

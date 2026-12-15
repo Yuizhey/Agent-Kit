@@ -9,6 +9,7 @@ import {
 import { ArrowDown, ArrowUp, ArrowUpDown, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { Process } from '../api'
+import { formatBytes } from '../format'
 
 const column = createColumnHelper<Process>()
 const columns = [
@@ -21,11 +22,6 @@ const columns = [
   column.accessor('ports', { header: 'Listening ports', cell: info => info.getValue()?.join(', ') || 'None found', enableSorting: false }),
   column.display({ id: 'inspect', header: 'Details', cell: info => <a href={`#processes?pid=${info.row.original.pid}&startedAt=${info.row.original.startedAt}`}>Inspect</a> }),
 ]
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 const sorts = {
   asc: { icon: ArrowUp, direction: 'ascending' },

@@ -74,6 +74,7 @@ type ContainerMetric struct {
 type ProjectResource struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
+	Active      bool    `json:"active"`
 	Processes   int     `json:"processes"`
 	CPUPercent  float64 `json:"cpuPercent"`
 	MemoryBytes uint64  `json:"memoryBytes"`
@@ -263,6 +264,7 @@ func buildOverview(now time.Time, processes []Process, projects Projects, contai
 				result.Projects[index].CPUPercent += proc.CPUPercent
 				result.Projects[index].MemoryBytes += proc.MemoryBytes
 				active[member.ProjectID] = true
+				result.Projects[index].Active = true
 			}
 		}
 	}
@@ -301,6 +303,7 @@ func buildOverview(now time.Time, processes []Process, projects Projects, contai
 		}
 		if projectID != "" {
 			active[projectID] = true
+			result.Projects[projectIndex[projectID]].Active = true
 		}
 		if projectID != "" && container.Usage != nil {
 			index := projectIndex[projectID]

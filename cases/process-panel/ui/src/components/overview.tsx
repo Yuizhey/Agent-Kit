@@ -1,12 +1,7 @@
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useState } from 'react'
 import type { Overview } from '../api'
-
-function bytes(value: number) {
-  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`
-  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`
-  return `${Math.round(value / 1024)} KB`
-}
+import { formatBytes as bytes } from '../format'
 
 function MetricChart({ title, dataKey, samples, format }: { title: string, dataKey: 'cpuPercent' | 'memoryBytes', samples: Overview['samples'], format: (value: number) => string }) {
   const data = samples.map(sample => ({ ...sample, time: new Date(sample.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }))
@@ -29,8 +24,9 @@ function MetricChart({ title, dataKey, samples, format }: { title: string, dataK
 
 export function OverviewView({ data }: { data?: Overview }) {
   const [sort, setSort] = useState<{ field: 'cpuPercent' | 'memoryBytes' | 'processes', desc: boolean }>({ field: 'memoryBytes', desc: true })
+  const [showAllUnassigned, setShowAllUnassigned] = useState(false)
   if (!data) return <p className="notice" role="status">Loading Overview…</p>
-  const projects = data.projects.filter(project => project.processes > 0)
+  const projects = data.projects.filter(project => project.active || project.processes > 0)
   const sortedProjects = [...projects].sort((a, b) => (sort.desc ? -1 : 1) * (a[sort.field] - b[sort.field]))
   const toggleSort = (field: typeof sort.field) => setSort(current => ({ field, desc: current.field === field ? !current.desc : true }))
   return <>
@@ -42,7 +38,7 @@ export function OverviewView({ data }: { data?: Overview }) {
     </section>
     <section className="card overview-projects" aria-labelledby="active-projects">
       <div className="card-header"><h2 id="active-projects">Active projects</h2><a href="#projects">Manage projects</a></div>
-      {projects.length === 0 ? <p className="muted">No saved projects have active processes.</p> :
+      {projects.length === 0 ? <p className="muted">No saved projects have active processes or containers.</p> :
         <table><thead><tr><th>Project</th><th><button onClick={() => toggleSort('processes')}>Processes{sort.field === 'processes' ? sort.desc ? ' ↓' : ' ↑' : ''}</button></th><th><button onClick={() => toggleSort('cpuPercent')}>CPU{sort.field === 'cpuPercent' ? sort.desc ? ' ↓' : ' ↑' : ''}</button></th><th><button onClick={() => toggleSort('memoryBytes')}>Memory{sort.field === 'memoryBytes' ? sort.desc ? ' ↓' : ' ↑' : ''}</button></th></tr></thead><tbody>
           {sortedProjects.map(project => <tr key={project.id}><td><a href={`#projects?project=${encodeURIComponent(project.id)}`}>{project.name}</a></td><td>{project.processes}</td><td>{project.cpuPercent.toFixed(1)}%</td><td>{bytes(project.memoryBytes)}</td></tr>)}
         </tbody></table>}
@@ -65,7 +61,7 @@ export function OverviewView({ data }: { data?: Overview }) {
       <div className="card-header"><h2 id="unassigned-work">Unassigned work</h2></div>
       <div className="unassigned-columns">
         <div><h3>Processes ({data.unassignedProcesses.length})</h3>
-          {data.unassignedProcesses.length ? <ul>{data.unassignedProcesses.slice(0, 8).map(process => <li key={`${process.pid}:${process.startedAt}`}><a href={`#processes?pid=${process.pid}&startedAt=${process.startedAt}`}>{process.name} · PID {process.pid}</a><span>{bytes(process.memoryBytes ?? 0)}</span></li>)}</ul> : <p className="muted">None</p>}
+          {data.unassignedProcesses.length ? <><ul>{data.unassignedProcesses.slice(0, showAllUnassigned ? undefined : 8).map(process => <li key={`${process.pid}:${process.startedAt}`}><a href={`#processes?pid=${process.pid}&startedAt=${process.startedAt}`}>{process.name} · PID {process.pid}</a><span>{bytes(process.memoryBytes ?? 0)}</span></li>)}</ul>{data.unassignedProcesses.length > 8 && <button className="text-button" onClick={() => setShowAllUnassigned(value => !value)}>{showAllUnassigned ? 'Show fewer processes' : `Show all ${data.unassignedProcesses.length} processes`}</button>}</> : <p className="muted">None</p>}
         </div>
         <div><h3>Containers ({data.unassignedContainers.length})</h3>
           {data.unassignedContainers.length ? <ul>{data.unassignedContainers.map(container => <li key={container.id}><a href="#docker">{container.name}</a><span>{bytes(container.usage?.memoryBytes ?? 0)}</span></li>)}</ul> : <p className="muted">None</p>}

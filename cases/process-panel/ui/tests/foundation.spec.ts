@@ -33,10 +33,14 @@ test('loads the panel and lists a newly started local process', async ({ page })
     serviceURL = url
     const now = Date.now()
     const processRecord = { pid: 4321, name: 'vite', parentPid: 1, startedAt: now - 60_000, workingDirectory: '/work/demo', command: 'vite --port 3000', launchSource: 'Terminal', likelyDevelopment: true, project: 'demo', projectAssociation: 'confirmed', workingCopy: '/work/demo', ports: [3000], cpuPercent: 12.5, memoryBytes: 256 * 1024 * 1024 }
+    const unassigned = Array.from({ length: 9 }, (_, index) => ({ ...processRecord, pid: 5000 + index, name: `worker-${index}`, workingDirectory: '', project: '', ports: [] }))
     await page.route('**/api/overview', route => route.fulfill({ json: {
-      at: new Date(now).toISOString(), cpuPercent: 35.2, memoryBytes: 8 * 1024 ** 3, activeProjects: 1, processes: 1, containers: 1, occupiedPorts: 1,
-      projects: [{ id: 'demo', name: 'demo', processes: 1, cpuPercent: 12.5, memoryBytes: 256 * 1024 * 1024 }],
-      unassignedProcesses: [], unassignedContainers: [], processesList: [processRecord], containerList: [], dockerError: '',
+      at: new Date(now).toISOString(), cpuPercent: 35.2, memoryBytes: 8 * 1024 ** 3, activeProjects: 2, processes: 1, containers: 1, occupiedPorts: 1,
+      projects: [
+        { id: 'demo', name: 'demo', active: true, processes: 1, cpuPercent: 12.5, memoryBytes: 256 * 1024 * 1024 },
+        { id: 'containers', name: 'container-only', active: true, processes: 0, cpuPercent: 2, memoryBytes: 2 * 1024 ** 3 },
+      ],
+      unassignedProcesses: unassigned, unassignedContainers: [], processesList: [processRecord], containerList: [], dockerError: '',
       attention: [{ kind: 'long-runtime', title: 'Long-running process', detail: 'vite has run for at least 24 hours.', suggestion: 'Inspect the process.', pid: 4321, startedAt: processRecord.startedAt }],
       history: [], samples: [
         { at: new Date(now - 55 * 60_000).toISOString(), cpuPercent: 18, memoryBytes: 7 * 1024 ** 3, processes: [], containers: [] },
@@ -44,7 +48,8 @@ test('loads the panel and lists a newly started local process', async ({ page })
       ],
     } }))
     await page.route('**/api/overview/events', route => route.abort())
-    await page.route('**/api/projects', route => route.fulfill({ json: { projects: [{ id: 'demo', name: 'Demo project', copies: [] }], watches: [], associations: [] } }))
+    await page.route('**/api/projects', route => route.fulfill({ json: { projects: [{ id: 'demo', name: 'Demo project', copies: [{ directory: '/work/demo', components: [], suggestions: [] }] }], watches: [], associations: [] } }))
+    await page.route('**/api/projects/events', route => route.abort())
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { (window as Window & { copiedLine?: string }).copiedLine = value } } })
       window.open = ((url?: string | URL) => { (window as Window & { openedURL?: string }).openedURL = String(url); return null }) as typeof window.open
@@ -55,6 +60,9 @@ test('loads the panel and lists a newly started local process', async ({ page })
     await expect(page.getByRole('heading', { name: 'Needs Attention' })).toBeVisible()
     await expect(page.getByRole('img', { name: 'CPU usage history chart' })).toBeVisible()
     await expect(page.getByRole('link', { name: 'demo' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'container-only' })).toBeVisible()
+    await page.getByRole('button', { name: 'Show all 9 processes' }).click()
+    await expect(page.getByRole('link', { name: /worker-8 · PID 5008/ })).toBeVisible()
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
     const palette = page.getByRole('dialog', { name: 'Command palette' })
     await expect(palette).toBeVisible()
@@ -68,6 +76,7 @@ test('loads the panel and lists a newly started local process', async ({ page })
     await projectPalette.getByLabel('Find a port, project, or action').fill('Demo project')
     await projectPalette.getByRole('button', { name: /Demo project/ }).click()
     await expect(page).toHaveURL(/#projects\?project=demo/)
+    await expect(page.getByRole('region', { name: 'Working copy controls' }).getByRole('combobox')).toHaveValue('/work/demo')
     await page.getByRole('link', { name: 'Overview', exact: true }).click()
     await expect(page.getByRole('table', { name: 'Process preview' })).toBeVisible()
     const navigation = page.getByRole('navigation', { name: 'Main navigation' })

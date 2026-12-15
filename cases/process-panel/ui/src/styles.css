@@ -511,6 +511,7 @@ tbody tr:hover {
 .unassigned-columns h3 { font-size:.9rem; margin:.2rem 0 .5rem; }
 .unassigned-columns ul { list-style:none; margin:0; padding:0; }
 .unassigned-columns li { display:flex; justify-content:space-between; gap:.5rem; padding:.45rem 0; border-top:1px solid var(--line); }
+.text-button { margin-top:.5rem; color:var(--focus); }
 .page-header { flex-wrap:wrap; }
 .palette-trigger { display:flex; align-items:center; gap:.45rem; border:1px solid var(--line); border-radius:.45rem; padding:.4rem .55rem; background:var(--surface); color:var(--muted); }
 .palette-trigger kbd { border:1px solid var(--line); border-radius:.25rem; padding:.1rem .3rem; color:var(--text); font-size:.72rem; }
