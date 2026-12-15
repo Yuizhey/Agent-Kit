@@ -202,15 +202,19 @@ func (p *Panel) stopTargets(inventory *docker.Snapshot, s *Projects, copy *Worki
 	s.applyAssociations(snapshot)
 	entries := p.managedEntries()
 	groups := processGroups(snapshot, entries)
+	scope := StopScope{Kind: "copy", Value: copy.Directory}
 	sharedProcesses := map[control.Identity]bool{}
+	composeProcesses := map[control.Identity]bool{}
 	for _, proc := range snapshot {
-		sharedProcesses[processID(proc)] = (StopScope{Kind: "copy", Value: copy.Directory}).otherCopy(proc.Memberships)
+		id := processID(proc)
+		sharedProcesses[id] = scope.otherCopy(proc.Memberships)
+		composeProcesses[id] = composeProcess(proc)
 	}
 	targets := []StopTarget{}
 	for _, c := range copy.Components {
 		group := groups[c.Identity]
 		if running, _ := p.manager.State(c.Identity); running && !sharedProcesses[c.Identity] &&
-			group.unavailable == "" && (!group.compose || c.Compose) && p.manager.GroupStopAllowed(c.Identity) {
+			group.unavailable == "" && (c.Compose || !group.compose && !composeProcesses[c.Identity]) && p.manager.GroupStopAllowed(c.Identity) {
 			target, reviewed := composeTargets[c.Identity]
 			if !reviewed {
 				target = StopTarget{Name: c.Name, Identity: c.Identity}
@@ -223,7 +227,7 @@ func (p *Panel) stopTargets(inventory *docker.Snapshot, s *Projects, copy *Worki
 	}
 	for _, proc := range snapshot {
 		id := processID(proc)
-		if tracked[id] || composeProcess(proc) || sharedProcesses[id] || !slices.ContainsFunc(proc.Memberships, func(m Membership) bool {
+		if tracked[id] || composeProcesses[id] || sharedProcesses[id] || !slices.ContainsFunc(proc.Memberships, func(m Membership) bool {
 			return m.Confirmed && m.Directory == copy.Directory
 		}) {
 			continue

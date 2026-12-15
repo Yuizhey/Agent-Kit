@@ -367,6 +367,9 @@ services:
 	if application.State != "running" || database.State != "running" {
 		t.Fatalf("Compose fixtures are unavailable: %s", snapshot.DockerError)
 	}
+	groupRequest(t, handler, "PUT", "/api/projects/components", map[string]any{
+		"directory": directory, "components": []app.Component{{Name: "Compose", Parameters: parameters}},
+	}, nil, 400)
 	var preview app.GroupPreview
 	previewPath := "/api/group-stop?kind=project&value=" + url.QueryEscape(primary.ID)
 	groupRequest(t, handler, "GET", previewPath, nil, &preview, 200)
