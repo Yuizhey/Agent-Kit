@@ -29,7 +29,7 @@ export function ProcessTable({ processes, preview }: { processes: Process[], pre
   const [filter, setFilter] = useState('')
   const [sorting, setSorting] = useState<SortingState>([{ id: 'pid', desc: true }])
   const displayed = useMemo(() => {
-    if (preview) return processes.slice(-12)
+    if (preview) return processes.filter(process => process.likelyDevelopment).slice(-12)
     const term = filter.trim().toLowerCase()
     return processes.filter(({ name, pid }) => name.toLowerCase().includes(term) || String(pid) === term)
   }, [filter, preview, processes])

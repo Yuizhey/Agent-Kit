@@ -94,29 +94,41 @@ func inspect(id Identity) (*process.Process, error) {
 	}
 	return p, nil
 }
+func protected(pid int32) bool {
+	if pid == int32(os.Getpid()) || pid <= 1 {
+		return true
+	}
+	current := int32(os.Getpid())
+	for current > 1 {
+		q, err := process.NewProcess(current)
+		if err != nil {
+			return true
+		}
+		parent, err := q.Ppid()
+		if err != nil {
+			return true
+		}
+		if parent <= 0 {
+			return false
+		}
+		if parent == pid {
+			return true
+		}
+		if parent == current {
+			return true
+		}
+		current = parent
+	}
+	return false
+}
+
 func eligible(id Identity) error {
 	p, err := inspect(id)
 	if err != nil {
 		return err
 	}
-	if id.PID == int32(os.Getpid()) {
+	if protected(id.PID) {
 		return ErrForbidden
-	}
-	// Protect every ancestor of the service, including its terminal and launcher.
-	current := int32(os.Getpid())
-	for current > 1 {
-		q, e := process.NewProcess(current)
-		if e != nil {
-			break
-		}
-		parent, e := q.Ppid()
-		if e != nil || parent <= 0 || parent == current {
-			break
-		}
-		if parent == id.PID {
-			return ErrForbidden
-		}
-		current = parent
 	}
 	owner, err := p.Username()
 	if err != nil || owner == "" {
@@ -132,12 +144,41 @@ func eligible(id Identity) error {
 			return ErrForbidden
 		}
 	}
+	executable, err := p.Exe()
+	if err != nil || executable == "" {
+		return ErrForbidden
+	}
+	if resolved, e := filepath.EvalSymlinks(executable); e == nil {
+		executable = resolved
+	}
+	path := strings.ToLower(filepath.ToSlash(executable))
+	for _, prefix := range []string{"/system/", "/usr/libexec/", "/usr/lib/systemd/", "/usr/sbin/", "/sbin/"} {
+		if strings.HasPrefix(path, prefix) {
+			return ErrForbidden
+		}
+	}
+	if systemRoot := os.Getenv("SystemRoot"); systemRoot != "" && strings.HasPrefix(path, strings.ToLower(filepath.ToSlash(systemRoot))+"/") {
+		return ErrForbidden
+	}
+	if home, e := os.UserHomeDir(); e == nil && strings.HasPrefix(path, strings.ToLower(filepath.ToSlash(home))+"/library/") {
+		return ErrForbidden
+	}
 	name, err := p.Name()
 	if err != nil {
 		return ErrForbidden
 	}
 	name = strings.ToLower(strings.TrimSuffix(filepath.Base(name), ".exe"))
 	allowed := name == "node" || name == "ruby" || name == "java" || name == "go" || name == "cargo" || strings.HasPrefix(name, "python") || strings.HasPrefix(name, "process-fixture") || strings.HasPrefix(name, "worker")
+	// Locally built programs may have any name. System directories remain read-only.
+	for _, root := range []string{os.TempDir(), me.HomeDir} {
+		if resolved, e := filepath.EvalSymlinks(root); e == nil {
+			root = resolved
+		}
+		prefix := strings.ToLower(filepath.ToSlash(root)) + "/"
+		if strings.HasPrefix(path, prefix) {
+			allowed = true
+		}
+	}
 	if !allowed {
 		return ErrForbidden
 	}
@@ -256,6 +297,9 @@ func (m *Manager) launch(p Parameters) (Identity, error) {
 	return id, nil
 }
 func (m *Manager) stop(id Identity, force, confirmed bool) error {
+	if protected(id.PID) {
+		return ErrForbidden
+	}
 	m.mu.Lock()
 	_, managed := m.items[id]
 	m.mu.Unlock()

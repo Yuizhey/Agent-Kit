@@ -118,6 +118,7 @@ function Processes({ overview }: { overview: boolean }) {
 
 function ProcessControls({ processes }: { processes: Process[] }) {
   const [selected, setSelected] = useState<number | null>(null)
+  const [selectedStart, setSelectedStart] = useState<number | null>(null)
   const [executable, setExecutable] = useState('')
   const [args, setArgs] = useState('')
   const [directory, setDirectory] = useState('')
@@ -127,11 +128,12 @@ function ProcessControls({ processes }: { processes: Process[] }) {
   const [pauseScroll, setPauseScroll] = useState(false)
   const managed = useQuery({ queryKey: ['managed'], queryFn: readManaged, refetchInterval: 3000 })
   useEffect(() => {
-    const update = () => { const pid = Number(new URLSearchParams(location.hash.split('?')[1] ?? '').get('pid')); if (pid) setSelected(pid) }
+    const update = () => { const pid = Number(new URLSearchParams(location.hash.split('?')[1] ?? '').get('pid')); if (pid) { setSelected(pid); setSelectedStart(null) } }
     update(); window.addEventListener('hashchange', update); return () => window.removeEventListener('hashchange', update)
   }, [])
-  const process = processes.find(p => p.pid === selected)
-  const entry = managed.data?.find(item => item.identity.pid === process?.pid && item.identity.startedAt === process.startedAt)
+  const live = processes.find(p => p.pid === selected && (!selectedStart || p.startedAt === selectedStart))
+  const entry = managed.data?.find(item => item.identity.pid === selected && item.identity.startedAt === (selectedStart ?? live?.startedAt))
+  const process: Process | undefined = live ?? (entry ? { pid: entry.identity.pid, startedAt: entry.identity.startedAt, name: 'Managed process', parentPid: 0, workingDirectory: entry.parameters.directory, command: [entry.parameters.executable, ...(entry.parameters.args ?? [])].join(' '), launchSource: entry.outputAvailable ? 'Panel' : 'Unknown', likelyDevelopment: true, ports: [] } : undefined)
   const identity = process && { pid: process.pid, startedAt: process.startedAt }
   useEffect(() => {
     if (!entry) return
@@ -153,7 +155,7 @@ function ProcessControls({ processes }: { processes: Process[] }) {
     try {
       const result = await control(action, identity, parameters(), confirmed)
       setMessage(action === 'restart' || action === 'launch' ? `Started PID ${result.identity.pid}` : `${action} completed`)
-      if (result.identity.pid) setSelected(result.identity.pid)
+      if (result.identity.pid) { setSelected(result.identity.pid); setSelectedStart(result.identity.startedAt) }
       await managed.refetch()
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Action failed') }
   }
@@ -163,13 +165,14 @@ function ProcessControls({ processes }: { processes: Process[] }) {
     <label>Working directory <input value={directory} onChange={event => setDirectory(event.target.value)} /></label>{' '}
     <label>Arguments, one per line <textarea value={args} onChange={event => setArgs(event.target.value)} /></label>{' '}
     <Button onClick={() => void act('launch')}>Launch</Button>
+    {managed.data?.length ? <div><h3>Managed processes</h3>{managed.data.map(item => <Button key={`${item.identity.pid}:${item.identity.startedAt}`} onClick={() => { setSelected(item.identity.pid); setSelectedStart(item.identity.startedAt) }}>PID {item.identity.pid}{item.running ? '' : ' (exited)'}</Button>)}</div> : null}
     {process && <div><h3>{process.name} (PID {process.pid})</h3>
       <p>Source: {process.launchSource}; working directory: {process.workingDirectory || 'Unavailable'}</p>
       <p>Command: {process.command || 'Unavailable'}</p>
       {identity && process.workingDirectory && <Button onClick={() => void openDirectory(identity).catch(() => setMessage('Could not open working directory'))}>Open working directory</Button>}
       {process.command && <Button onClick={() => void navigator.clipboard.writeText(process.command)}>Copy command</Button>}
       {entry && (!entry.parameters.executable || !entry.parameters.directory) && <p>Executable and working directory are required before restart.</p>}
-      {entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('force')}>Force quit</Button><Button onClick={() => void act('restart')}>Restart</Button></> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
+      {entry && !entry.running ? <p>This process has exited.</p> : entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('force')}>Force quit</Button><Button onClick={() => void act('restart')}>Restart</Button></> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
       <h4>Output</h4>
       {!entry?.outputAvailable ? <p>Output unavailable.</p> : <><label>Search output <input value={search} onChange={event => setSearch(event.target.value)} /></label><label><input type="checkbox" checked={errorsOnly} onChange={event => setErrorsOnly(event.target.checked)} /> Errors only</label><label><input type="checkbox" checked={pauseScroll} onChange={event => setPauseScroll(event.target.checked)} /> Pause scrolling</label><div style={{maxHeight: 240, overflow: 'auto'}} ref={node => { if (node && !pauseScroll) node.scrollTop = node.scrollHeight }}>{lines.map((line, index) => <div key={index}><code>{line}</code> <button type="button" onClick={() => void navigator.clipboard.writeText(line)}>Copy line</button></div>)}</div></>}
     </div>}
