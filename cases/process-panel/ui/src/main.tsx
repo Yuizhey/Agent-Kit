@@ -11,6 +11,11 @@ import { ProcessTable } from './components/process-table'
 import './styles.css'
 
 const ProcessChart = lazy(() => import('./components/process-chart'))
+const managedQuery = queryOptions({
+  queryKey: ['managed'],
+  queryFn: readManaged,
+  refetchInterval: 3000,
+})
 const themeQuery = queryOptions({
   queryKey: themeKey,
   queryFn: ({ signal }) => readTheme(signal),
@@ -126,7 +131,7 @@ function ProcessControls({ processes }: { processes: Process[] }) {
   const [search, setSearch] = useState('')
   const [errorsOnly, setErrorsOnly] = useState(false)
   const [pauseScroll, setPauseScroll] = useState(false)
-  const managed = useQuery({ queryKey: ['managed'], queryFn: readManaged, refetchInterval: 3000 })
+  const managed = useQuery(managedQuery)
   useEffect(() => {
     const update = () => {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '')
@@ -187,7 +192,7 @@ function ProcessControls({ processes }: { processes: Process[] }) {
 
 function ListenerActions({ process }: { process: Process }) {
   const identity = { pid: process.pid, startedAt: process.startedAt }
-  const managed = useQuery({ queryKey: ['managed'], queryFn: readManaged })
+  const managed = useQuery(managedQuery)
   const entry = managed.data?.find(item => item.identity.pid === identity.pid && item.identity.startedAt === identity.startedAt && item.running)
   const eligibility = useQuery({
     queryKey: ['eligibility', identity.pid, identity.startedAt],
