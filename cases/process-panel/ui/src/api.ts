@@ -8,6 +8,8 @@ export type Process = {
   launchSource: string
   likelyDevelopment: boolean
   project?: string
+  workingCopy?: string
+  projectAssociation?: string
   ports: number[]
 }
 
@@ -51,3 +53,35 @@ export function readLogs(identity: Identity) { return request<{ output: string, 
 export function readEligibility(identity: Identity) { return request<{ eligible: boolean }>(`/api/control/eligibility?pid=${identity.pid}&startedAt=${identity.startedAt}`) }
 
 export function openDirectory(identity: Identity) { return request('/api/open-directory', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identity }) }) }
+
+export type ComponentSettings = {
+  name: string
+  parameters: Parameters
+  compose: boolean
+  dependencies: string[] | null
+  readyPort: number
+  autoRecover: boolean
+}
+export type Component = ComponentSettings & {
+  identity: Identity
+  status?: string
+  error?: string
+  output?: string
+  attempts: number
+}
+export type Suggestion = { command: string, parameters?: Parameters, compose?: boolean }
+export type WorkingCopy = { directory: string, stopError?: string, components: Component[] | null, suggestions: Suggestion[] | null }
+export type Projects = { projects: { id: string, name: string, copies: WorkingCopy[] }[] | null, watches: string[] | null }
+export type StopTarget = { name: string, identity: Identity }
+
+export function readProjects() { return request<Projects>('/api/projects') }
+export function readStopPreview(directory: string) {
+  return request<StopTarget[]>(`/api/projects/stop-preview?${new URLSearchParams({ directory })}`)
+}
+export function changeProjects(path: string, payload: object, method = 'POST') {
+  return request<Projects>(`/api/projects${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}

@@ -66,6 +66,7 @@ type record struct {
 	panelLaunched bool
 	output        *buffer
 	running       bool
+	intentional   bool
 }
 type Manager struct {
 	operation     sync.Mutex
@@ -223,7 +224,7 @@ func (m *Manager) eligible(id Identity) error {
 	}
 	return nil
 }
-func validate(p Parameters) error {
+func ValidateParameters(p Parameters) error {
 	if strings.TrimSpace(p.Executable) == "" || strings.TrimSpace(p.Directory) == "" {
 		return ErrParameters
 	}
@@ -268,7 +269,7 @@ func (m *Manager) adopt(id Identity) error {
 	return nil
 }
 func (m *Manager) saveParameters(id Identity, p Parameters) error {
-	if err := validate(p); err != nil {
+	if err := ValidateParameters(p); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -287,7 +288,7 @@ func (m *Manager) saveParameters(id Identity, p Parameters) error {
 	return nil
 }
 func (m *Manager) launch(p Parameters) (Identity, error) {
-	if err := validate(p); err != nil {
+	if err := ValidateParameters(p); err != nil {
 		return Identity{}, err
 	}
 	out := &buffer{}
@@ -330,7 +331,33 @@ func (m *Manager) launch(p Parameters) (Identity, error) {
 	}()
 	return id, nil
 }
-func (m *Manager) stop(id Identity, force, confirmed bool) error {
+
+// State reports whether a managed identity remains alive and whether it was stopped deliberately.
+func (m *Manager) State(id Identity) (running, intentional bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record := m.items[id]
+	if record == nil {
+		return false, false
+	}
+	if record.running {
+		_, err := inspect(id)
+		running = err == nil
+	}
+	return running, record.intentional
+}
+
+func (m *Manager) stop(id Identity, force, confirmed bool) (stopErr error) {
+	defer func() {
+		if stopErr != nil {
+			return
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if record := m.items[id]; record != nil {
+			record.intentional = true
+		}
+	}()
 	if protected(id) {
 		return fmt.Errorf("%w: protected process or unavailable ancestry", ErrForbidden)
 	}
@@ -383,7 +410,7 @@ func (m *Manager) restart(id Identity, p Parameters, force bool) (Identity, erro
 		p = r.params
 	}
 	m.mu.Unlock()
-	if err := validate(p); err != nil {
+	if err := ValidateParameters(p); err != nil {
 		return Identity{}, err
 	}
 	if err := m.saveParameters(id, p); err != nil {

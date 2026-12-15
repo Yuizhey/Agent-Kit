@@ -101,3 +101,18 @@ func (s *SQLite) LoadProcesses(ctx context.Context) (map[control.Identity]contro
 	}
 	return result, rows.Err()
 }
+
+func (s *SQLite) LoadProjects(ctx context.Context) ([]byte, error) {
+	var data string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = 'projects'").Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return []byte(data), err
+}
+
+func (s *SQLite) SaveProjects(ctx context.Context, data []byte) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('projects', ?)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value`, string(data))
+	return err
+}

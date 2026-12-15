@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -126,5 +126,52 @@ test('loads the panel and lists a newly started local process', async ({ page })
     panel.kill()
     await panelClosed
     await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('saves Git working copies under one project and switches launch settings', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'process-projects-'))
+  const primary = join(root, 'primary')
+  const workingCopy = join(root, 'working-copy')
+  const git = (...args: string[]) => execFileSync('git', args, { stdio: 'pipe' })
+  const panel = spawn(join(binDir, 'process-panel' + suffix), ['-port', '0', '-data-dir', join(root, 'settings')])
+  const closed = new Promise(resolve => panel.once('close', resolve))
+  const output = createInterface({ input: panel.stdout })
+  try {
+    const [line] = await once(output, 'line', { signal: AbortSignal.timeout(10_000) })
+    git('init', primary)
+    git('-C', primary, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'Fixture')
+    git('-C', primary, 'worktree', 'add', '--detach', workingCopy)
+    const url = String(line).split('listening at ')[1]
+    await page.goto(url)
+    await page.getByRole('link', { name: 'Projects', exact: true }).click()
+    const folder = page.getByLabel('Folder path')
+    await folder.fill(primary)
+    await page.getByRole('button', { name: 'Add folder' }).click()
+    const selector = page.getByRole('combobox', { name: 'Working copy', exact: true })
+    await expect(selector.locator('option')).toHaveCount(1)
+    await folder.fill(workingCopy)
+    await page.getByRole('button', { name: 'Add folder' }).click()
+    await expect(selector.locator('optgroup')).toHaveCount(1)
+    await expect(selector.locator('option')).toHaveCount(2)
+    await selector.selectOption({ index: 1 })
+    await expect(selector).toHaveValue(new RegExp('working-copy$'))
+    await page.getByRole('button', { name: 'Edit launch commands' }).click()
+    await page.getByRole('button', { name: 'Add command' }).click()
+    await page.getByLabel('Name', { exact: true }).fill('Worker')
+    await page.getByLabel('Executable', { exact: true }).fill(join(binDir, fixtureName))
+    await page.getByLabel('Arguments, one per line').fill('worker')
+    await page.getByRole('button', { name: 'Save launch commands' }).click()
+    await expect(page.getByRole('heading', { name: 'Worker' })).toBeVisible()
+    await selector.selectOption({ index: 0 })
+    await expect(page.getByRole('heading', { name: 'Worker' })).toHaveCount(0)
+    await page.reload()
+    await selector.selectOption({ index: 1 })
+    await expect(page.getByRole('heading', { name: 'Worker' })).toBeVisible()
+  } finally {
+    output.close()
+    panel.kill()
+    await closed
+    await rm(root, { recursive: true, force: true })
   }
 })

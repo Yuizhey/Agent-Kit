@@ -26,6 +26,7 @@ type themeSetting struct {
 
 func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 	api := http.NewServeMux()
+	projectRoutes(api, panel)
 	api.HandleFunc("GET /api/processes", func(w http.ResponseWriter, r *http.Request) {
 		processes, err := panel.Processes(r.Context())
 		if err != nil {

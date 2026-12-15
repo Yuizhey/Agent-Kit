@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client'
 import { control, openDirectory, readEligibility, readLogs, readManaged, readProcesses, readTheme, saveTheme, themeKey, type Process, type Parameters } from './api'
 import { Button } from './components/button'
 import { ProcessTable } from './components/process-table'
+import { ProjectsView } from './components/projects'
 import './styles.css'
 
 const ProcessChart = lazy(() => import('./components/process-chart'))
@@ -279,6 +280,7 @@ function App() {
           ? <Processes overview={page.id === 'overview'} />
           : page.id === 'settings' ? <ThemeSettings />
             : page.id === 'ports' ? <Ports />
+            : page.id === 'projects' ? <ProjectsView />
             : <p className="notice">This view is planned for a later release.</p>}
       </main>
     </div>
