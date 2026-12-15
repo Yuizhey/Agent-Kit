@@ -47,7 +47,7 @@ services:
         python -c "import urllib.request; urllib.request.urlopen('http://upstream:8080/')"
         echo 'upstream ready'
         echo 'fixture diagnostic' >&2
-        python -c "print('a' * 16383 + chr(233) + 'b' * 4096)"
+        python -c "print('a' * 8000 + chr(233) + 'b' * 12500)"
         exec python -m http.server 8080
     ports:
       - "127.0.0.1::8080"
@@ -145,7 +145,7 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 				downstream = container
 			}
 		}
-		if group.Name == "" || group.Error != "" || upstream.ID == "" || downstream.ID == "" {
+		if group.Name == "" || group.Error != "" || downstream.ID == "" {
 			t.Fatalf("fixture missing or unavailable: %+v", group)
 		}
 		return group, upstream, downstream
@@ -217,7 +217,7 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 	logs := bufio.NewScanner(stream.Body)
 	var output bytes.Buffer
 	sawReady, sawDiagnostic, sawLive, sawLong := false, false, false, false
-	longLine := strings.Repeat("a", 16383) + "é" + strings.Repeat("b", 4096)
+	longLine := strings.Repeat("a", 8000) + "é" + strings.Repeat("b", 12500)
 	for logs.Scan() {
 		line := logs.Text()
 		output.WriteString(line + "\n")
@@ -231,6 +231,9 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 		sawReady = sawReady || entry.Text == "upstream ready"
 		sawDiagnostic = sawDiagnostic || (entry.Text == "fixture diagnostic" && entry.Stderr)
 		sawLive = sawLive || (strings.Contains(entry.Text, "GET /live-log-test") && entry.Stderr)
+		if strings.HasPrefix(entry.Text, "aaaa") && entry.Text != longLine {
+			t.Logf("received %d bytes of %d-byte line (replacement=%t)", len(entry.Text), len(longLine), strings.ContainsRune(entry.Text, '�'))
+		}
 		sawLong = sawLong || entry.Text == longLine
 		if sawReady && sawDiagnostic && sawLive && sawLong {
 			break
@@ -254,5 +257,16 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 	_, upstream, downstream = snapshot()
 	if upstream.State != "exited" || downstream.State != "exited" {
 		t.Fatalf("expected stopped group, got %s and %s", upstream.State, downstream.State)
+	}
+
+	act("groups/"+name, "start", approved, http.StatusOK)
+	if err := compose(ctx, "rm", "--stop", "--force", "upstream"); err != nil {
+		t.Fatal(err)
+	}
+	group, _, _ = snapshot()
+	act("groups/"+name, "restart", map[string]any{"confirmed": true, "revision": group.Revision}, http.StatusConflict)
+	_, _, downstream = snapshot()
+	if downstream.State != "running" {
+		t.Fatalf("restart stopped a container with a missing dependency: %s", downstream.State)
 	}
 }

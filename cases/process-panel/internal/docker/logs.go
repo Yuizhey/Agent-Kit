@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"time"
+	"unicode/utf8"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
@@ -87,7 +88,17 @@ func (w *logWriter) Write(data []byte) (int, error) {
 }
 
 func (w *logWriter) emitLine() error {
-	text := string(bytes.TrimSuffix(w.pending, []byte{'\r'}))
+	data := bytes.TrimSuffix(w.pending, []byte{'\r'})
+	if w.truncated {
+		last := len(data) - 1
+		for last > 0 && !utf8.RuneStart(data[last]) {
+			last--
+		}
+		if !utf8.FullRune(data[last:]) {
+			data = data[:last]
+		}
+	}
+	text := string(data)
 	if w.truncated {
 		text += " [line truncated]"
 	}

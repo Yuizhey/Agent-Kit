@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,32 +174,73 @@ func (g Group) run(ctx context.Context, host, action string) error {
 	for _, file := range g.envFiles {
 		base = append(base, "--env-file", file)
 	}
-	run := func(args ...string) error {
+	run := func(args ...string) ([]byte, error) {
 		cmd := composeCommand(ctx, host, slices.Concat(base, args)...)
 		cmd.Dir = g.Directory
-		output, err := cmd.CombinedOutput()
+		output, err := cmd.Output()
 		if err != nil {
-			return fmt.Errorf("Compose %s failed: %w\n%s", args[0], err, strings.TrimSpace(string(output)))
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				return nil, fmt.Errorf("Compose %s failed: %w\n%s", args[0], err, strings.TrimSpace(string(exit.Stderr)))
+			}
+			return nil, fmt.Errorf("Compose %s failed: %w", args[0], err)
 		}
-		return nil
+		return output, nil
 	}
-	// Check the configuration before a restart stops any containers.
-	options, err := composeStartOptions(ctx, host)
-	if err != nil {
-		return err
-	}
-	if err := run(append([]string{"config", "--quiet", "--"}, g.Services...)...); err != nil {
-		return err
+	var options []string
+	if action != "stop" {
+		var err error
+		options, err = composeStartOptions(ctx, host)
+		if err != nil {
+			return err
+		}
+		// Compose resolves the dependency closure. Check it before a restart stops anything.
+		model, err := run(append([]string{"config", "--format", "json", "--"}, g.Services...)...)
+		if err != nil {
+			return err
+		}
+		if err := g.checkStartServices(model); err != nil {
+			return err
+		}
 	}
 	if action == "stop" || action == "restart" {
-		if err := run(append([]string{"stop", "--"}, g.Services...)...); err != nil || action == "stop" {
+		if _, err := run(append([]string{"stop", "--"}, g.Services...)...); err != nil || action == "stop" {
 			return err
 		}
 	}
 	// Compose applies dependency conditions while bringing services back up.
-	err = run(slices.Concat([]string{"start"}, options, []string{"--"}, g.Services)...)
+	_, err := run(slices.Concat([]string{"start"}, options, []string{"--"}, g.Services)...)
 	if err != nil && action == "restart" {
 		return fmt.Errorf("Compose stopped the group but could not fully start it: %w", err)
 	}
 	return err
+}
+
+func (g Group) checkStartServices(model []byte) error {
+	var config struct {
+		Services map[string]struct {
+			Scale  *int `json:"scale"`
+			Deploy struct {
+				Replicas *int `json:"replicas"`
+			} `json:"deploy"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(model, &config); err != nil {
+		return fmt.Errorf("could not read the Compose service configuration: %w", err)
+	}
+	for _, name := range g.Services {
+		if _, ok := config.Services[name]; !ok {
+			return fmt.Errorf("Compose configuration no longer includes service %q", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(config.Services)) {
+		service := config.Services[name]
+		if service.Deploy.Replicas != nil && *service.Deploy.Replicas == 0 || service.Scale != nil && *service.Scale == 0 {
+			continue
+		}
+		if !slices.Contains(g.Services, name) {
+			return fmt.Errorf("Compose service %q has no container to start", name)
+		}
+	}
+	return nil
 }
