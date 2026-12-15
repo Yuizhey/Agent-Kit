@@ -135,24 +135,27 @@ func eligible(id Identity) error {
 		return err
 	}
 	if protected(id.PID) {
-		return ErrForbidden
+		return fmt.Errorf("%w: protected process or unavailable ancestry", ErrForbidden)
 	}
 	system, err := isSystemService(id.PID)
-	if err != nil || system {
-		return ErrForbidden
+	if err != nil {
+		return fmt.Errorf("%w: cannot inspect system services", ErrForbidden)
+	}
+	if system {
+		return fmt.Errorf("%w: system service", ErrForbidden)
 	}
 	owner, err := p.Username()
 	if err != nil || owner == "" {
-		return ErrForbidden
+		return fmt.Errorf("%w: owner unavailable", ErrForbidden)
 	}
 	me, err := user.Current()
 	if err != nil || !strings.EqualFold(owner, me.Username) {
-		return ErrForbidden
+		return fmt.Errorf("%w: different owner", ErrForbidden)
 	}
 	if runtime.GOOS != "windows" {
 		uids, e := p.Uids()
 		if e != nil || len(uids) == 0 || uids[0] == 0 {
-			return ErrForbidden
+			return fmt.Errorf("%w: privileged or unknown user", ErrForbidden)
 		}
 	}
 	executable, err := p.Exe()
@@ -318,7 +321,7 @@ func (m *Manager) launch(p Parameters) (Identity, error) {
 }
 func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	if protected(id.PID) {
-		return ErrForbidden
+		return fmt.Errorf("%w: protected process or unavailable ancestry", ErrForbidden)
 	}
 	m.mu.Lock()
 	record, managed := m.items[id]
@@ -326,8 +329,11 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
 	m.mu.Unlock()
 	service, err := isSystemService(id.PID)
-	if err != nil || (service && !(panelLaunched && samePanelService(id.PID))) {
-		return ErrForbidden
+	if err != nil {
+		return fmt.Errorf("%w: cannot inspect system services", ErrForbidden)
+	}
+	if service && !(panelLaunched && samePanelService(id.PID)) {
+		return fmt.Errorf("%w: system service", ErrForbidden)
 	}
 	if !managed {
 		if !confirmed {

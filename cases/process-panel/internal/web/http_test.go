@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -256,6 +257,9 @@ func TestManagedProcessRestartAndOutput(t *testing.T) {
 			if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
 				t.Fatal(err)
 			}
+		} else {
+			body, _ := io.ReadAll(res.Body)
+			t.Logf("%s: %s", name, strings.TrimSpace(string(body)))
 		}
 		return res.StatusCode, result
 	}
@@ -268,6 +272,11 @@ func TestManagedProcessRestartAndOutput(t *testing.T) {
 	defer func() {
 		for _, id := range owned {
 			action("force", map[string]any{"identity": id})
+			if p, err := process.NewProcess(int32(id.PID)); err == nil {
+				if started, err := p.CreateTime(); err == nil && started == id.StartedAt {
+					_ = p.Kill()
+				}
+			}
 			waitForFixtureExit(t, int32(id.PID), id.StartedAt)
 		}
 	}()
@@ -384,6 +393,10 @@ func TestDiscoveredProcessRequiresConfirmationAndRestartParameters(t *testing.T)
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(res.Body)
+			t.Logf("%s: %s", name, strings.TrimSpace(string(body)))
+		}
 		return res.StatusCode
 	}
 	if status := action("stop", false); status == http.StatusOK {
@@ -471,9 +484,10 @@ func TestListenerLookupStopAndPortReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	responseBody, _ := io.ReadAll(res.Body)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		t.Fatalf("confirmed stop: %s", res.Status)
+		t.Fatalf("confirmed stop: %s: %s", res.Status, responseBody)
 	}
 	done := make(chan error, 1)
 	go func() { done <- fixture.Wait() }()
