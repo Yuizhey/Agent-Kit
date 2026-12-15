@@ -35,12 +35,12 @@ test('loads the panel and lists a newly started local process', async ({ page })
     const processRecord = { pid: 4321, name: 'vite', parentPid: 1, startedAt: now - 60_000, workingDirectory: '/work/demo', command: 'vite --port 3000', launchSource: 'Terminal', likelyDevelopment: true, project: 'demo', projectAssociation: 'confirmed', workingCopy: '/work/demo', ports: [3000], cpuPercent: 12.5, memoryBytes: 256 * 1024 * 1024 }
     const unassigned = Array.from({ length: 9 }, (_, index) => ({ ...processRecord, pid: 5000 + index, name: `worker-${index}`, workingDirectory: '', project: '', ports: [] }))
     await page.route('**/api/overview', route => route.fulfill({ json: {
-      at: new Date(now).toISOString(), cpuPercent: 35.2, memoryBytes: 8 * 1024 ** 3, activeProjects: 2, processes: 1, containers: 1, occupiedPorts: 1,
+      at: new Date(now).toISOString(), cpuPercent: 35.2, memoryBytes: 8 * 1024 ** 3, activeProjects: 2, processes: 1, containers: 1, occupiedPorts: 2,
       projects: [
         { id: 'demo', name: 'demo', active: true, processes: 1, cpuPercent: 12.5, memoryBytes: 256 * 1024 * 1024 },
         { id: 'containers', name: 'container-only', active: true, processes: 0, cpuPercent: 2, memoryBytes: 2 * 1024 ** 3 },
       ],
-      unassignedProcesses: unassigned, unassignedContainers: [], processesList: [processRecord], containerList: [], dockerError: '',
+      unassignedProcesses: unassigned, unassignedContainers: [], processesList: [processRecord], containerList: [{ id: 'redis-container', name: 'redis', image: 'redis', state: 'running', status: 'Up', ports: ['127.0.0.1:8081 → 80/tcp'], actions: ['stop'] }], dockerError: '',
       attention: [{ kind: 'long-runtime', title: 'Long-running process', detail: 'vite has run for at least 24 hours.', suggestion: 'Inspect the process.', pid: 4321, startedAt: processRecord.startedAt }],
       history: [], samples: [
         { at: new Date(now - 55 * 60_000).toISOString(), cpuPercent: 18, memoryBytes: 7 * 1024 ** 3, processes: [], containers: [] },
@@ -76,6 +76,13 @@ test('loads the panel and lists a newly started local process', async ({ page })
     await palette.getByRole('button', { name: /Port 3000 · vite/ }).click()
     await expect(page).toHaveURL(/#processes\?pid=4321/)
     expect(await page.evaluate(() => (window as Window & { openedURL?: string }).openedURL)).toBe('http://localhost:3000')
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+    const containerPortPalette = page.getByRole('dialog', { name: 'Command palette' })
+    await containerPortPalette.getByLabel('Find a port, project, or action').fill('8081')
+    await expect(containerPortPalette.getByRole('button', { name: /Port 8081 · redis/ })).toBeVisible()
+    await containerPortPalette.getByRole('button', { name: /Port 8081 · redis/ }).click()
+    await expect(page).toHaveURL(/#docker/)
+    expect(await page.evaluate(() => (window as Window & { openedURL?: string }).openedURL)).toBe('http://127.0.0.1:8081')
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
     const projectPalette = page.getByRole('dialog', { name: 'Command palette' })
     await projectPalette.getByLabel('Find a port, project, or action').fill('Demo project')

@@ -153,7 +153,9 @@ func (p *Panel) capture(ctx context.Context, now time.Time) error {
 	if err := p.monitoring.RecordObservation(ctx, now, processes); err != nil {
 		return err
 	}
-	snapshot := p.withSystemResources(ctx, buildOverview(now, processes, p.ProjectsSnapshot(), p.docker.Snapshot(ctx), nil, nil))
+	projects, err := p.Projects()
+	if err != nil { return err }
+	snapshot := p.withSystemResources(ctx, buildOverview(now, processes, projects, p.docker.Snapshot(ctx), nil, nil))
 	p.monitorMu.Lock()
 	p.monitorSnapshot = snapshot
 	p.monitorMu.Unlock()
@@ -218,14 +220,6 @@ func (p *Panel) History(ctx context.Context) ([]HistoryEvent, error) {
 	}
 	now := time.Now()
 	return p.monitoring.History(ctx, now.Add(-7*24*time.Hour), now)
-}
-
-func (p *Panel) ProjectsSnapshot() Projects {
-	projects, err := p.Projects()
-	if err != nil {
-		return Projects{}
-	}
-	return projects
 }
 
 func buildOverview(now time.Time, processes []Process, projects Projects, containers docker.Snapshot, history []HistoryEvent, samples []ResourceSample) Overview {

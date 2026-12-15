@@ -255,6 +255,20 @@ function CommandPalette({ overview, onClose }: { overview?: Overview, onClose: (
   const [activeIndex, setActiveIndex] = useState(0)
   const projects = useQuery({ queryKey: ['projects'], queryFn: readProjects })
   const term = query.trim().toLowerCase()
+  const containerPortResults = (overview?.containerList ?? []).flatMap(container => {
+    if (container.state !== 'running') return []
+    return container.ports.flatMap(mapping => {
+      const [binding, target] = mapping.split(' → ')
+      if (!target || !binding) return []
+      const separator = binding.lastIndexOf(':')
+      if (separator < 0) return []
+      const port = Number(binding.slice(separator + 1))
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return []
+      const hostname = binding.slice(0, separator).replace(/^\[|\]$/g, '')
+      const host = !hostname || hostname === '0.0.0.0' || hostname === '::' ? 'localhost' : hostname
+      return [{ key: `container-port:${container.id}:${port}`, label: `Port ${port} · ${container.name}`, detail: 'Open port and inspect container', action: () => { const urlHost = host.includes(':') ? `[${host}]` : host; window.open(`http://${urlHost}:${port}`, '_blank', 'noopener,noreferrer'); location.hash = 'docker'; onClose() } }]
+    })
+  })
   const items = [
     ...destinations.map(item => ({ key: `page:${item.id}`, label: item.label, detail: 'Open section', action: () => { location.hash = item.id; onClose() } })),
     ...(projects.data?.projects ?? []).map(project => ({ key: `project:${project.id}`, label: project.name, detail: 'Open project', action: () => { location.hash = `projects?project=${encodeURIComponent(project.id)}`; onClose() } })),
@@ -262,6 +276,7 @@ function CommandPalette({ overview, onClose }: { overview?: Overview, onClose: (
       { key: `process:${process.pid}:${process.startedAt}`, label: `${process.name} · PID ${process.pid}`, detail: `${process.project || 'Unassigned'} · Inspect process`, action: () => { location.hash = `processes?pid=${process.pid}&startedAt=${process.startedAt}`; onClose() } },
       ...(process.ports ?? []).map(port => ({ key: `port:${port}:${process.pid}`, label: `Port ${port} · ${process.name}`, detail: 'Open port and inspect listener', action: () => { window.open(`http://localhost:${port}`, '_blank', 'noopener,noreferrer'); location.hash = `processes?pid=${process.pid}&startedAt=${process.startedAt}`; onClose() } })),
     ]),
+    ...containerPortResults,
   ].filter(item => !term || `${item.label} ${item.detail}`.toLowerCase().includes(term)).slice(0, 20)
   return <div className="palette-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <section className="command-palette" role="dialog" aria-modal="true" aria-label="Command palette">
