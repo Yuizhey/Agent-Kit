@@ -7,6 +7,7 @@ export type Process = {
   command: string
   launchSource: string
   likelyDevelopment: boolean
+  project?: string
   ports: number[]
 }
 

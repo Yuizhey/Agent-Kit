@@ -54,6 +54,21 @@ test('loads the panel and lists a newly started local process', async ({ page })
       })
       await expect(row.getByRole('cell', { name: new RegExp(suffix ? '^process-fixture[.]exe$' : '^process-fixture$', 'i') })).toBeVisible({ timeout: 15_000 })
       await expect(row.getByRole('cell', { name: 'Likely development', exact: true })).toBeVisible()
+      const eligibility = '**/api/control/eligibility?pid=' + fixture.pid + '&*'
+      // The runner may classify this fixture as a service child. HTTP tests cover the actual stop.
+      await page.route(eligibility, route => route.fulfill({ json: { eligible: true } }))
+      try {
+        await row.getByRole('link', { name: 'Inspect' }).click()
+        const confirmation = page.waitForEvent('dialog')
+        const click = page.getByRole('button', { name: 'Stop…', exact: true }).click()
+        const dialog = await confirmation
+        expect(dialog.message()).toContain(String(fixture.pid))
+        await dialog.dismiss()
+        await click
+        expect(fixture.exitCode).toBeNull()
+      } finally {
+        await page.unroute(eligibility)
+      }
     } finally {
       fixture.stdin.end()
       await fixtureClosed

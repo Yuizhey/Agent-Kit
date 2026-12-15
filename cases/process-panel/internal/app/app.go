@@ -16,6 +16,7 @@ type Process struct {
 	Command           string   `json:"command"`
 	LaunchSource      string   `json:"launchSource"`
 	LikelyDevelopment bool     `json:"likelyDevelopment"`
+	Project           string   `json:"project,omitempty"`
 	Ports             []uint32 `json:"ports"`
 }
 

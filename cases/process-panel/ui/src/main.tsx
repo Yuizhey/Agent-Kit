@@ -128,7 +128,11 @@ function ProcessControls({ processes }: { processes: Process[] }) {
   const [pauseScroll, setPauseScroll] = useState(false)
   const managed = useQuery({ queryKey: ['managed'], queryFn: readManaged, refetchInterval: 3000 })
   useEffect(() => {
-    const update = () => { const pid = Number(new URLSearchParams(location.hash.split('?')[1] ?? '').get('pid')); if (pid) { setSelected(pid); setSelectedStart(null) } }
+    const update = () => {
+      const params = new URLSearchParams(location.hash.split('?')[1] ?? '')
+      setSelected(Number(params.get('pid')) || null)
+      setSelectedStart(Number(params.get('startedAt')) || null)
+    }
     update(); window.addEventListener('hashchange', update); return () => window.removeEventListener('hashchange', update)
   }, [])
   const live = processes.find(p => p.pid === selected && (!selectedStart || p.startedAt === selectedStart))
@@ -172,12 +176,29 @@ function ProcessControls({ processes }: { processes: Process[] }) {
       {identity && process.workingDirectory && <Button onClick={() => void openDirectory(identity).catch(() => setMessage('Could not open working directory'))}>Open working directory</Button>}
       {process.command && <Button onClick={() => void navigator.clipboard.writeText(process.command)}>Copy command</Button>}
       {entry && (!entry.parameters.executable || !entry.parameters.directory) && <p>Executable and working directory are required before restart.</p>}
-      {entry && !entry.running ? <p>This process has exited.</p> : entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button>{entry.gracefulAvailable ? <><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('restart')}>Restart</Button></> : <p>Graceful stop is unavailable for this process on Windows.</p>}<Button onClick={() => void act('force')}>Force quit</Button><Button onClick={() => { if (window.confirm('Force quit this process and restart it?')) void act('force-restart', true) }}>Force quit and restart…</Button></> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
+      <p>Project: {process.project || 'Not associated'}</p>
+      {entry && !entry.running ? <p>This process has exited.</p> : entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button>{entry.gracefulAvailable ? <><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('restart')}>Restart</Button></> : <p>Graceful stop is unavailable for this process on Windows.</p>}<Button onClick={() => void act('force')}>Force quit</Button><Button onClick={() => { if (window.confirm('Force quit this process and restart it?')) void act('force-restart', true) }}>Force quit and restart…</Button></> : eligibility.isLoading ? <p>Checking available actions…</p> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
       <h4>Output</h4>
       {!entry?.outputAvailable ? <p>Output unavailable.</p> : <><label>Search output <input value={search} onChange={event => setSearch(event.target.value)} /></label><label><input type="checkbox" checked={errorsOnly} onChange={event => setErrorsOnly(event.target.checked)} /> Errors only</label><label><input type="checkbox" checked={pauseScroll} onChange={event => setPauseScroll(event.target.checked)} /> Pause scrolling</label><div style={{maxHeight: 240, overflow: 'auto'}} ref={node => { if (node && !pauseScroll) node.scrollTop = node.scrollHeight }}>{lines.map((line, index) => <div key={index}><code>{line}</code> <button type="button" onClick={() => void navigator.clipboard.writeText(line)}>Copy line</button></div>)}</div></>}
     </div>}
     {message && <p role="status">{message}</p>}
   </div></section>
+}
+
+function ListenerActions({ process }: { process: Process }) {
+  const identity = { pid: process.pid, startedAt: process.startedAt }
+  const managed = useQuery({ queryKey: ['managed'], queryFn: readManaged })
+  const entry = managed.data?.find(item => item.identity.pid === identity.pid && item.identity.startedAt === identity.startedAt && item.running)
+  const eligibility = useQuery({
+    queryKey: ['eligibility', identity.pid, identity.startedAt],
+    queryFn: () => readEligibility(identity),
+    enabled: !managed.isPending && !entry,
+  })
+  const availability = entry
+    ? entry.gracefulAvailable ? 'Stop, force quit, restart' : 'Force quit, force quit and restart'
+    : eligibility.isLoading || managed.isPending ? 'Checking…'
+      : eligibility.data?.eligible ? 'Manage process, stop with confirmation' : 'Read-only'
+  return <p>Available actions: {availability}. <a href={`#processes?pid=${process.pid}&startedAt=${process.startedAt}`}>Inspect process</a></p>
 }
 
 function Ports() {
@@ -193,13 +214,13 @@ function Ports() {
       {port && processes.data && matches.length === 0 && <p>No listener found. The operating system may restrict process information.</p>}
       {matches.map(process => <div key={process.pid}>
         <h3>{process.name} (PID {process.pid})</h3>
-        <p>Project: Not associated</p>
+        <p>Project: {process.project || 'Not associated'}</p>
         <p>Launch source: {process.launchSource}</p>
         <p>Uptime: {process.startedAt ? `${Math.max(0, Math.floor((Date.now() - process.startedAt) / 60000))} minutes` : 'Unavailable'}</p>
         <p>Working directory: {process.workingDirectory || 'Unavailable'}</p>
         <p>Command: {process.command || 'Unavailable'}</p>
         <a href={`http://localhost:${port}`} target="_blank" rel="noreferrer">Open URL</a>{' '}
-        <a href={`#processes?pid=${process.pid}`}>Inspect available actions</a>{' '}
+        <ListenerActions process={process} />
         {process.workingDirectory && <Button onClick={() => void openDirectory({ pid: process.pid, startedAt: process.startedAt })}>Open working directory</Button>}
         {process.command && <Button onClick={() => void navigator.clipboard.writeText(process.command)}>Copy command</Button>}
       </div>)}
