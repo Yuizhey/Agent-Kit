@@ -16,6 +16,9 @@ func attributeProcesses(ctx context.Context, processes []*process.Process, snaps
 	}
 	for i := range snapshot {
 		proc := &snapshot[i]
+		if parent, ok := byPID[proc.ParentPID]; ok && parent.PID != proc.PID {
+			proc.ParentStartedAt = parent.StartedAt
+		}
 		child := *proc
 		for depth := 0; depth < 64; depth++ {
 			parent, ok := byPID[child.ParentPID]

@@ -19,6 +19,7 @@ type Process struct {
 	PID                int32        `json:"pid"`
 	Name               string       `json:"name"`
 	ParentPID          int32        `json:"parentPid"`
+	ParentStartedAt    int64        `json:"-"`
 	StartedAt          int64        `json:"startedAt"`
 	WorkingDirectory   string       `json:"workingDirectory"`
 	Command            string       `json:"command"`

@@ -338,9 +338,9 @@ func attention(now time.Time, processes []Process, containers []docker.Container
 	var results []Attention
 	type serverKey struct{ name, directory string }
 	byServer := map[serverKey][]Process{}
-	byPID := map[int32]bool{}
+	byIdentity := map[ProcessID]bool{}
 	for _, process := range processes {
-		byPID[process.PID] = true
+		byIdentity[ProcessID{PID: process.PID, StartedAt: process.StartedAt}] = true
 		if process.LikelyDevelopment && len(process.Ports) > 0 {
 			directory := process.WorkingCopy
 			if directory == "" {
@@ -357,7 +357,8 @@ func attention(now time.Time, processes []Process, containers []docker.Container
 		if process.LikelyDevelopment && process.StartedAt > 0 && age >= 24*time.Hour {
 			results = append(results, Attention{Kind: "long-runtime", Title: "Long-running process", Detail: process.Name + " has run for at least 24 hours.", Suggestion: "Inspect its project and decide whether it should keep running.", PID: process.PID, StartedAt: process.StartedAt})
 		}
-		if process.Agent != "" && process.Session != "" && process.ParentPID > 1 && !byPID[process.ParentPID] {
+		parent := ProcessID{PID: process.ParentPID, StartedAt: process.ParentStartedAt}
+		if process.Agent != "" && process.Session != "" && process.ParentPID > 1 && !byIdentity[parent] {
 			results = append(results, Attention{Kind: "session-leftover", Title: "Agent session process remains", Detail: process.Name + " still carries a confirmed " + process.Agent + " session ID after its parent exited.", Suggestion: "Inspect the process before stopping it.", PID: process.PID, StartedAt: process.StartedAt})
 		}
 		directory := process.WorkingCopy

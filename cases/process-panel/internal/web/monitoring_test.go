@@ -54,6 +54,8 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 		{PID: 102, Name: "node", StartedAt: time.Now().Add(-28 * time.Hour).UnixMilli(), WorkingDirectory: root, LikelyDevelopment: true, Ports: []uint32{3001}, MemoryBytes: 2048},
 		{PID: 103, Name: "worker", StartedAt: time.Now().Add(-time.Hour).UnixMilli(), LikelyDevelopment: true, MemoryBytes: 512},
 		{PID: 104, Name: "node", StartedAt: time.Now().Add(-time.Hour).UnixMilli(), WorkingDirectory: otherRoot, LikelyDevelopment: true, Ports: []uint32{3002}, MemoryBytes: 256},
+		{PID: 105, Name: "agent-child", ParentPID: 200, ParentStartedAt: 1000, StartedAt: 3000, Agent: "Codex", Session: "confirmed-session"},
+		{PID: 200, Name: "unrelated-reused-pid", StartedAt: 2000},
 	}}
 	db, err := settings.Open(filepath.Join(t.TempDir(), "settings.sqlite"))
 	if err != nil {
@@ -84,13 +86,13 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&overview); err != nil {
 		t.Fatal(err)
 	}
-	if overview.Processes != 4 || overview.ActiveProjects != 1 || overview.OccupiedPorts != 3 || len(overview.UnassignedProcesses) != 2 || overview.MemoryBytes != 3840 {
+	if overview.Processes != 6 || overview.ActiveProjects != 1 || overview.OccupiedPorts != 3 || len(overview.UnassignedProcesses) != 4 || overview.MemoryBytes != 3840 {
 		t.Fatalf("unexpected Overview aggregation: %+v", overview)
 	}
 	if len(overview.Projects) != 1 || !overview.Projects[0].Active || overview.Projects[0].Processes != 2 {
 		t.Fatalf("active project resources were not grouped: %+v", overview.Projects)
 	}
-	var duplicates, longRuntimes int
+	var duplicates, longRuntimes, sessionLeftovers int
 	for _, item := range overview.Attention {
 		if item.Kind == "duplicate-server" {
 			duplicates++
@@ -101,8 +103,11 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 		if item.Kind == "long-runtime" {
 			longRuntimes++
 		}
+		if item.Kind == "session-leftover" {
+			sessionLeftovers++
+		}
 	}
-	if duplicates != 1 || longRuntimes != 2 {
+	if duplicates != 1 || longRuntimes != 2 || sessionLeftovers != 1 {
 		t.Fatalf("expected duplicate and long-runtime alerts, got %+v", overview.Attention)
 	}
 
@@ -138,7 +143,7 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 	if !scanner.Scan() || scanner.Text() != "event: overview" {
 		t.Fatalf("missing Overview SSE event: %v", scanner.Err())
 	}
-	if snapshot := readSnapshot(); snapshot.Processes != 4 {
+	if snapshot := readSnapshot(); snapshot.Processes != 6 {
 		t.Fatalf("initial Overview event had %d processes", snapshot.Processes)
 	}
 	processes.set(nil)
