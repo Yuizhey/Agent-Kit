@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -22,6 +23,12 @@ import (
 type mutableProcesses struct {
 	mu    sync.Mutex
 	items []app.Process
+}
+
+type incrementingCPUProcesses struct{ count atomic.Uint64 }
+
+func (source *incrementingCPUProcesses) List(context.Context) ([]app.Process, error) {
+	return []app.Process{{PID: 909, StartedAt: 123, Name: "worker", CPUTimeSeconds: float64(source.count.Add(1))}}, nil
 }
 
 func (source *mutableProcesses) List(context.Context) ([]app.Process, error) {
@@ -234,5 +241,39 @@ func TestHistoryAndChartsRespectSevenDayAndOneHourWindows(t *testing.T) {
 	}
 	if len(events) != 2 {
 		t.Fatalf("history did not survive service restart: %+v", events)
+	}
+}
+
+func TestProcessCPUUsageUsesSharedSamplingIntervals(t *testing.T) {
+	db, err := settings.Open(filepath.Join(t.TempDir(), "settings.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	server := httptest.NewServer(web.Handler(app.New(&incrementingCPUProcesses{}, db), fstest.MapFS{}))
+	defer server.Close()
+	readCPU := func() float64 {
+		t.Helper()
+		response, err := server.Client().Get(server.URL + "/api/processes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var processes []app.Process
+		if err := json.NewDecoder(response.Body).Decode(&processes); err != nil {
+			t.Fatal(err)
+		}
+		if len(processes) != 1 {
+			t.Fatalf("got %d processes", len(processes))
+		}
+		return processes[0].CPUPercent
+	}
+	first, second := readCPU(), readCPU()
+	if first != 0 || second != first {
+		t.Fatalf("near-concurrent reads changed CPU sample: %.2f then %.2f", first, second)
+	}
+	time.Sleep(2100 * time.Millisecond)
+	if next := readCPU(); next <= 0 {
+		t.Fatalf("CPU usage did not update after the shared interval: %.2f", next)
 	}
 }

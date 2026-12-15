@@ -20,7 +20,6 @@ type ProcessID struct {
 }
 type cpuSample struct {
 	total float64
-	at    time.Time
 }
 
 const monitorInterval = 3 * time.Second

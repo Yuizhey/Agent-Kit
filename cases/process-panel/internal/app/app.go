@@ -61,6 +61,8 @@ type Panel struct {
 	monitorMu        sync.RWMutex
 	monitorSnapshot  Overview
 	cpuSamples       map[ProcessID]cpuSample
+	cpuValues        map[ProcessID]float64
+	cpuSampleAt      time.Time
 }
 
 func New(processes ProcessSource, settings ThemeStore) *Panel {
@@ -85,16 +87,28 @@ func (p *Panel) Processes(ctx context.Context) ([]Process, error) {
 		p.cpuSamples = map[ProcessID]cpuSample{}
 	}
 	now := time.Now()
-	current := make(map[ProcessID]cpuSample, len(snapshot))
-	for i := range snapshot {
-		id := ProcessID{PID: snapshot[i].PID, StartedAt: snapshot[i].StartedAt}
-		sample := cpuSample{total: snapshot[i].CPUTimeSeconds, at: now}
-		if old, ok := p.cpuSamples[id]; ok && now.After(old.at) && sample.total >= old.total {
-			snapshot[i].CPUPercent = (sample.total - old.total) / now.Sub(old.at).Seconds() * 100
-		}
-		current[id] = sample
+	if p.cpuValues == nil {
+		p.cpuValues = map[ProcessID]float64{}
 	}
-	p.cpuSamples = current
+	if p.cpuSampleAt.IsZero() || now.Sub(p.cpuSampleAt) >= 2*time.Second {
+		current := make(map[ProcessID]cpuSample, len(snapshot))
+		values := make(map[ProcessID]float64, len(snapshot))
+		for i := range snapshot {
+			id := ProcessID{PID: snapshot[i].PID, StartedAt: snapshot[i].StartedAt}
+			sample := cpuSample{total: snapshot[i].CPUTimeSeconds}
+			if old, ok := p.cpuSamples[id]; ok && now.After(p.cpuSampleAt) && sample.total >= old.total {
+				values[id] = (sample.total - old.total) / now.Sub(p.cpuSampleAt).Seconds() * 100
+			}
+			current[id] = sample
+			snapshot[i].CPUPercent = values[id]
+		}
+		p.cpuSamples, p.cpuValues, p.cpuSampleAt = current, values, now
+	} else {
+		for i := range snapshot {
+			id := ProcessID{PID: snapshot[i].PID, StartedAt: snapshot[i].StartedAt}
+			snapshot[i].CPUPercent = p.cpuValues[id]
+		}
+	}
 	p.monitorMu.Unlock()
 	entries := p.manager.Entries()
 	for i := range snapshot {
