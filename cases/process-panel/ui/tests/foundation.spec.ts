@@ -31,7 +31,7 @@ test('loads the panel and lists a newly started local process', async ({ page })
 
     await page.goto(url)
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
-    await expect(page.getByRole('table', { name: 'All Processes' })).toBeVisible()
+    await expect(page.getByRole('table', { name: 'Process preview' })).toBeVisible()
     const navigation = page.getByRole('navigation', { name: 'Main navigation' })
     await expect(navigation.getByRole('link')).toHaveText([
       'Overview', 'Projects', 'Processes', 'Docker', 'Ports', 'Agents', 'History', 'Settings',
@@ -41,7 +41,7 @@ test('loads the panel and lists a newly started local process', async ({ page })
     const fixtureClosed = new Promise(resolve => fixture.once('close', resolve))
     try {
       await once(fixture, 'spawn')
-      await navigation.getByRole('link', { name: 'Processes' }).click()
+      await page.getByRole('link', { name: 'View all processes' }).click()
       await expect(page.getByRole('heading', { name: 'Processes', exact: true })).toBeVisible()
       await page.getByRole('searchbox', { name: 'Filter by name or PID' }).fill(String(fixture.pid))
       await page.getByRole('button', { name: 'Refresh' }).click()

@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity, Boxes, Cable, Clock3, Folder, LayoutDashboard, List,
   Moon, RefreshCw, Settings2, Sun, Terminal,
@@ -11,6 +11,16 @@ import { ProcessTable } from './components/process-table'
 import './styles.css'
 
 const ProcessChart = lazy(() => import('./components/process-chart'))
+const themeQuery = queryOptions({
+  queryKey: themeKey,
+  queryFn: ({ signal }) => readTheme(signal),
+  staleTime: Infinity,
+})
+
+const themes = [
+  { value: 'light', label: 'Light', icon: Sun },
+  { value: 'dark', label: 'Dark', icon: Moon },
+] as const
 
 const destinations = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -35,7 +45,7 @@ function currentPage() {
 
 function ThemeSettings() {
   const queryClient = useQueryClient()
-  const theme = useQuery({ queryKey: themeKey, queryFn: ({ signal }) => readTheme(signal) })
+  const theme = useQuery(themeQuery)
   const change = useMutation({
     mutationFn: saveTheme,
     onSuccess: setting => queryClient.setQueryData(themeKey, setting),
@@ -49,12 +59,16 @@ function ThemeSettings() {
         {theme.isError && <p role="alert">Could not load the saved theme.</p>}
         {theme.data && (
           <div className="flex flex-wrap gap-2" role="group" aria-label="Theme">
-            <Button variant={theme.data.theme === 'light' ? 'selected' : 'outline'}
-              aria-pressed={theme.data.theme === 'light'} disabled={change.isPending}
-              onClick={() => change.mutate('light')}><Sun size={16} aria-hidden="true" /> Light</Button>
-            <Button variant={theme.data.theme === 'dark' ? 'selected' : 'outline'}
-              aria-pressed={theme.data.theme === 'dark'} disabled={change.isPending}
-              onClick={() => change.mutate('dark')}><Moon size={16} aria-hidden="true" /> Dark</Button>
+            {themes.map(({ value, label, icon: Icon }) => {
+              const selected = theme.data?.theme === value
+              return (
+                <Button key={value} variant={selected ? 'selected' : 'outline'}
+                  aria-pressed={selected} disabled={change.isPending}
+                  onClick={() => change.mutate(value)}>
+                  <Icon size={16} aria-hidden="true" /> {label}
+                </Button>
+              )
+            })}
           </div>
         )}
         {change.isError && <p role="alert">Could not save the theme. Try again.</p>}
@@ -67,7 +81,6 @@ function Processes({ overview }: { overview: boolean }) {
   const processes = useQuery({
     queryKey: ['processes'],
     queryFn: ({ signal }) => readProcesses(signal),
-    refetchInterval: 5000,
   })
 
   return (
@@ -92,7 +105,7 @@ function Processes({ overview }: { overview: boolean }) {
       )}
       {processes.data && (
         <div className={overview && processes.data.length > 0 ? 'overview-grid' : undefined}>
-          <ProcessTable processes={processes.data} />
+          <ProcessTable key={overview ? 'preview' : 'all'} processes={processes.data} preview={overview} />
           {overview && <Suspense fallback={null}><ProcessChart processes={processes.data} /></Suspense>}
         </div>
       )}
@@ -102,7 +115,7 @@ function Processes({ overview }: { overview: boolean }) {
 
 function App() {
   const page = useSyncExternalStore(subscribeToNavigation, currentPage)
-  const theme = useQuery({ queryKey: themeKey, queryFn: ({ signal }) => readTheme(signal), staleTime: Infinity })
+  const theme = useQuery(themeQuery)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme.data?.theme ?? 'light'

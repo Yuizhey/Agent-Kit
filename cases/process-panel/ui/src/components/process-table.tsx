@@ -16,17 +16,23 @@ const columns = [
   column.accessor('pid', { header: 'PID' }),
 ]
 
-export function ProcessTable({ processes }: { processes: Process[] }) {
+const sorts = {
+  asc: { icon: ArrowUp, direction: 'ascending' },
+  desc: { icon: ArrowDown, direction: 'descending' },
+} as const
+
+export function ProcessTable({ processes, preview }: { processes: Process[], preview: boolean }) {
   const [filter, setFilter] = useState('')
   const [sorting, setSorting] = useState<SortingState>([{ id: 'pid', desc: true }])
-  const filtered = useMemo(() => {
+  const displayed = useMemo(() => {
+    if (preview) return processes.slice(-12)
     const term = filter.trim().toLowerCase()
     return processes.filter(({ name, pid }) => name.toLowerCase().includes(term) || String(pid) === term)
-  }, [filter, processes])
+  }, [filter, preview, processes])
 
   const table = useReactTable({
     columns,
-    data: filtered,
+    data: displayed,
     state: { sorting },
     onSortingChange: setSorting,
     getRowId: process => String(process.pid),
@@ -37,13 +43,17 @@ export function ProcessTable({ processes }: { processes: Process[] }) {
   return (
     <section className="card process-card" aria-labelledby="process-list">
       <div className="card-header">
-        <h2 id="process-list">All Processes</h2>
-        <label className="search-field">
-          <Search size={15} aria-hidden="true" />
-          <span className="sr-only">Filter by name or PID</span>
-          <input type="search" placeholder="Filter by name or PID" value={filter}
-            onChange={event => setFilter(event.target.value)} />
-        </label>
+        <h2 id="process-list">{preview ? 'Process preview' : 'All Processes'}</h2>
+        {preview ? (
+          <a className="view-processes" href="#processes">View all processes</a>
+        ) : (
+          <label className="search-field">
+            <Search size={15} aria-hidden="true" />
+            <span className="sr-only">Filter by name or PID</span>
+            <input type="search" placeholder="Filter by name or PID" value={filter}
+              onChange={event => setFilter(event.target.value)} />
+          </label>
+        )}
       </div>
       <table aria-labelledby="process-list">
         <thead>
@@ -51,10 +61,10 @@ export function ProcessTable({ processes }: { processes: Process[] }) {
             <tr key={group.id}>
               {group.headers.map(header => {
                 const sort = header.column.getIsSorted()
-                const Icon = sort === 'asc' ? ArrowUp : sort === 'desc' ? ArrowDown : ArrowUpDown
+                const { icon: Icon = ArrowUpDown, direction } = sort ? sorts[sort] : {}
                 return (
                   <th key={header.id} scope="col" className={header.column.id}
-                    aria-sort={sort === 'asc' ? 'ascending' : sort === 'desc' ? 'descending' : undefined}>
+                    aria-sort={direction}>
                     <button type="button" onClick={header.column.getToggleSortingHandler()}>
                       {flexRender(header.column.columnDef.header, header.getContext())}
                       <Icon size={13} aria-hidden="true" />
@@ -75,7 +85,7 @@ export function ProcessTable({ processes }: { processes: Process[] }) {
               ))}
             </tr>
           ))}
-          {filtered.length === 0 && (
+          {displayed.length === 0 && (
             <tr><td colSpan={columns.length} className="table-empty">
               {filter.trim() ? 'No processes match this filter.' : 'No processes are visible.'}
             </td></tr>

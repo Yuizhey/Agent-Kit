@@ -1,7 +1,9 @@
 # Process Panel
 
 Process Panel shows the processes that are visible on this computer.
-Open Overview or Processes to see process names and PIDs without adding a project.
+Overview previews the local process list.
+Open Processes to see all visible process names and PIDs without adding a project.
+Select Refresh to request a new snapshot.
 Settings saves the light or dark theme in a local SQLite database.
 
 ## Build and run

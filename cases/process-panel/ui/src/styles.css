@@ -71,6 +71,7 @@ body {
 .sidebar {
   position: sticky;
   top: 0;
+  z-index: 1;
   height: 100dvh;
   overflow: auto;
   background: var(--sidebar);
@@ -233,6 +234,12 @@ h2 {
   gap: 1rem;
 }
 
+.view-processes {
+  color: var(--focus);
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+
 .search-field {
   display: flex;
   align-items: center;
@@ -341,10 +348,6 @@ tbody tr:hover {
   .overview-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-
-  .chart-card {
-    grid-row: 1;
-  }
 }
 
 @media (max-width: 650px) {
@@ -353,7 +356,6 @@ tbody tr:hover {
   }
 
   .sidebar {
-    position: static;
     height: auto;
     padding: .65rem .8rem;
   }
