@@ -6,6 +6,22 @@ The web panel helps a single developer find, stop, and restart processes and con
 The first release targets macOS, Windows, and Linux. Each computer runs its own local panel.
 A combined view of multiple computers is outside the scope of this release.
 
+The developer downloads a ready-to-run build for their platform. Using the panel requires no local Go or Node.js toolchain.
+The first release serves the browser interface on loopback only. A CLI, LAN access, and multi-user support are outside its scope.
+
+## Technology stack
+
+| Area | First-release choices | Decision |
+| --- | --- | --- |
+| Local service | Go, net/http, gopsutil v4 | [Service and UI](docs/adr/0004-technology-stack.md) |
+| Browser | React, TypeScript, Vite | [Service and UI](docs/adr/0004-technology-stack.md) |
+| Docker | Docker Go SDK, Docker Compose CLI | [Service startup](docs/adr/0003-compose-startup.md) |
+| Storage | SQLite | [Local storage](docs/adr/0006-local-storage.md) |
+| Browser communication | HTTP requests and server-sent events (SSE) | [Live updates](docs/adr/0007-realtime-communication.md) |
+
+The UI uses Tailwind CSS, shadcn/ui, Lucide, TanStack Query, TanStack Table, and Recharts.
+The planned test tools are Go's testing package, Vitest, and Playwright.
+
 ## Home screen and navigation
 
 The panel opens on the Overview. The summary shows counts of active projects, processes, containers, and ports in use, along with CPU and memory usage.
@@ -170,3 +186,7 @@ The panel explains why it flagged the item and suggests an action. The developer
 - [0001. Run a local background service on each computer](docs/adr/0001-local-background-service.md)
 - [0002. Keep process discovery separate from group stop permissions](docs/adr/0002-process-control.md)
 - [0003. Let Docker Compose control service startup order](docs/adr/0003-compose-startup.md)
+- [0004. Package a Go service with an embedded React and TypeScript UI](docs/adr/0004-technology-stack.md)
+- [0005. Keep application operations independent of the web interface](docs/adr/0005-application-operations.md)
+- [0006. Store local data in SQLite](docs/adr/0006-local-storage.md)
+- [0007. Use HTTP requests for commands and SSE for live updates](docs/adr/0007-realtime-communication.md)

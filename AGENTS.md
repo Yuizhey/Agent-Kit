@@ -6,7 +6,7 @@ Keep resources useful across projects in the shared repository. Keep case-specif
 
 - Skills: use `.agents/skills/` for reusable agent workflows.
 - Agent configuration: read `docs/agents/` for issue tracking, triage, and domain documentation.
-- Process panel: keep work specific to the panel in `cases/process-panel/`.
+- For work in `cases/process-panel/`, follow the [Process Panel instructions](cases/process-panel/AGENTS.md).
 
 ## Agent skills
 
