@@ -406,7 +406,14 @@ func (m *Manager) stop(id Identity, force, confirmed bool) (stopErr error) {
 	record, managed := m.items[id]
 	panelLaunched := managed && record.panelLaunched
 	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
+	exited := managed && !record.running
 	m.mu.Unlock()
+	if exited {
+		return ErrIdentity
+	}
+	if _, err := inspect(id); err != nil {
+		return err
+	}
 	if err := m.checkStopProtection(id, panelLaunched); err != nil {
 		return err
 	}
