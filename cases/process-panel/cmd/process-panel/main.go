@@ -56,9 +56,10 @@ func run(ctx context.Context, port int, dataDir string) error {
 	}
 	server := &http.Server{
 		Handler:           web.Handler(app.New(host.Processes{}, db), ui.Assets()),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      0, // SSE connections remain open until the client disconnects.
 		IdleTimeout:       60 * time.Second,
 	}
 

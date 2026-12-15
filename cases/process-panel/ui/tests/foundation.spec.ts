@@ -17,6 +17,7 @@ test('loads the panel and lists a newly started local process', async ({ page })
   panel.stderr.pipe(process.stderr, { end: false })
   const panelClosed = new Promise(resolve => panel.once('close', resolve))
   const output = createInterface({ input: panel.stdout })
+  let serviceURL: string | undefined
 
   try {
     const url = await Promise.race([
@@ -29,6 +30,10 @@ test('loads the panel and lists a newly started local process', async ({ page })
       once(panel, 'error').then(([error]) => { throw error }),
     ])
 
+    serviceURL = url
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { (window as Window & { copiedLine?: string }).copiedLine = value } } })
+    })
     await page.goto(url)
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
     await expect(page.getByRole('table', { name: 'Process preview' })).toBeVisible()
@@ -37,23 +42,69 @@ test('loads the panel and lists a newly started local process', async ({ page })
       'Overview', 'Projects', 'Processes', 'Docker', 'Ports', 'Agents', 'History', 'Settings',
     ])
 
+    await page.getByRole('link', { name: 'View all processes' }).click()
+    await expect(page.getByRole('table', { name: 'All Processes' })).toBeVisible()
     const fixture = spawn(join(binDir, fixtureName), [], { stdio: ['pipe', 'ignore', 'inherit'] })
     const fixtureClosed = new Promise(resolve => fixture.once('close', resolve))
     try {
       await once(fixture, 'spawn')
-      await page.getByRole('link', { name: 'View all processes' }).click()
-      await expect(page.getByRole('heading', { name: 'Processes', exact: true })).toBeVisible()
       await page.getByRole('searchbox', { name: 'Filter by name or PID' }).fill(String(fixture.pid))
-      await page.getByRole('button', { name: 'Refresh' }).click()
       const row = page.getByRole('row').filter({
         has: page.getByRole('cell', { name: String(fixture.pid), exact: true }),
       })
-      const expectedName = new RegExp(`^${fixtureName.replace('.', '\\.')}$`, 'i')
-      await expect(row.getByRole('cell', { name: expectedName })).toBeVisible()
+      await expect(row.getByRole('cell', { name: new RegExp(suffix ? '^process-fixture[.]exe$' : '^process-fixture$', 'i') })).toBeVisible({ timeout: 15_000 })
+      await expect(row.getByRole('cell', { name: 'Likely development', exact: true })).toBeVisible()
+      const eligibility = '**/api/control/eligibility?pid=' + fixture.pid + '&*'
+      // The runner may classify this fixture as a service child. HTTP tests cover the actual stop.
+      await page.route(eligibility, route => route.fulfill({ json: { eligible: true } }))
+      try {
+        await row.getByRole('link', { name: 'Inspect' }).click()
+        const confirmation = page.waitForEvent('dialog')
+        const click = page.getByRole('button', { name: 'Stop…', exact: true }).click()
+        const dialog = await confirmation
+        expect(dialog.message()).toContain(String(fixture.pid))
+        await dialog.dismiss()
+        await click
+        expect(fixture.exitCode).toBeNull()
+      } finally {
+        await page.unroute(eligibility)
+      }
     } finally {
       fixture.stdin.end()
       await fixtureClosed
     }
+
+    await page.getByLabel('Executable', { exact: true }).fill(join(binDir, fixtureName))
+    await page.getByLabel('Working directory', { exact: true }).fill(binDir)
+    await page.getByLabel('Arguments, one per line').fill('worker')
+    await page.getByRole('button', { name: 'Launch', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Started PID' })).toBeVisible()
+    await expect(page.getByText('fixture started', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await page.getByLabel('Search output').fill('missing')
+    await expect(page.getByText('fixture started', { exact: true })).toHaveCount(0)
+    await page.getByLabel('Search output').fill('fixture')
+    await page.getByLabel('Errors only').check()
+    await expect(page.getByText('fixture started', { exact: true })).toHaveCount(0)
+    await page.getByLabel('Errors only').uncheck()
+    await page.getByLabel('Pause scrolling').check()
+    await expect(page.getByRole('button', { name: 'Copy line' }).first()).toBeVisible()
+    await page.getByRole('button', { name: 'Copy line' }).first().click()
+    expect(await page.evaluate(() => (window as Window & { copiedLine?: string }).copiedLine)).toBe('fixture started')
+    const forceRestart = page.getByRole('button', { name: 'Force quit and restart…' })
+    const started = page.getByRole('status').filter({ hasText: 'Started PID' })
+    const original = await started.textContent()
+    page.once('dialog', dialog => dialog.dismiss())
+    await forceRestart.click()
+    await expect(started).toHaveText(original!)
+    page.once('dialog', dialog => dialog.accept())
+    await forceRestart.click()
+    await expect(started).not.toHaveText(original!)
+    await expect(started).toContainText('Started PID')
+    await expect(page.getByText('fixture started', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Force quit', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'force completed' })).toBeVisible()
+    await expect(page.getByRole('button', { name: /PID .*\(exited\)/ }).first()).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText('fixture started', { exact: true })).toBeVisible()
 
     await navigation.getByRole('link', { name: 'Settings' }).click()
     await page.getByRole('button', { name: 'Dark' }).click()
@@ -64,6 +115,13 @@ test('loads the panel and lists a newly started local process', async ({ page })
     await page.getByRole('button', { name: 'Light' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   } finally {
+    if (serviceURL) {
+      const response = await page.request.get(`${serviceURL}/api/control`).catch(() => undefined)
+      if (response?.ok()) {
+        const entries: { identity: { pid: number, startedAt: number } }[] = await response.json()
+        for (const entry of entries) await page.request.post(`${serviceURL}/api/control/force`, { data: { identity: entry.identity } }).catch(() => undefined)
+      }
+    }
     output.close()
     panel.kill()
     await panelClosed

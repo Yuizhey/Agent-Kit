@@ -3,8 +3,10 @@ package host
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
+	netinfo "github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
 )
 
@@ -16,17 +18,52 @@ func (Processes) List(ctx context.Context) ([]app.Process, error) {
 		return nil, err
 	}
 
+	portsByPID := map[int32][]uint32{}
+	if connections, err := netinfo.ConnectionsWithContext(ctx, "tcp"); err == nil {
+		for _, c := range connections {
+			if c.Status == "LISTEN" && c.Laddr.Port != 0 && !slices.Contains(portsByPID[c.Pid], c.Laddr.Port) {
+				portsByPID[c.Pid] = append(portsByPID[c.Pid], c.Laddr.Port)
+			}
+		}
+	}
 	snapshot := make([]app.Process, 0, len(processes))
 	for _, p := range processes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		name, err := p.NameWithContext(ctx)
-		if err != nil || name == "" {
-			// A process may exit or deny access while the snapshot is collected.
-			continue
+		name, _ := p.NameWithContext(ctx)
+		if name == "" {
+			name = "Unknown"
 		}
-		snapshot = append(snapshot, app.Process{PID: p.Pid, Name: name})
+		parent, _ := p.PpidWithContext(ctx)
+		started, _ := p.CreateTimeWithContext(ctx)
+		cwd, _ := p.CwdWithContext(ctx)
+		command, _ := p.CmdlineWithContext(ctx)
+		source := "Unknown"
+		if parentProcess, err := process.NewProcessWithContext(ctx, parent); err == nil {
+			if parentName, err := parentProcess.NameWithContext(ctx); err == nil {
+				lower := strings.ToLower(parentName)
+				switch {
+				case strings.Contains(lower, "codex"), strings.Contains(lower, "claude"):
+					source = "Agent (" + parentName + ")"
+				case strings.Contains(lower, "terminal"), strings.Contains(lower, "iterm"), lower == "bash", lower == "zsh", lower == "fish", strings.Contains(lower, "powershell"):
+					source = "Terminal"
+				}
+			}
+		}
+		lower := strings.ToLower(name + " " + command)
+		development := false
+		for _, term := range []string{"node", "npm", "vite", "python", "ruby", "go run", "cargo", "java", "worker", "process-fixture"} {
+			if strings.Contains(lower, term) {
+				development = true
+				break
+			}
+		}
+		ports := portsByPID[p.Pid]
+		if ports == nil {
+			ports = []uint32{}
+		}
+		snapshot = append(snapshot, app.Process{PID: p.Pid, Name: name, ParentPID: parent, StartedAt: started, WorkingDirectory: cwd, Command: command, LaunchSource: source, LikelyDevelopment: development, Ports: ports})
 	}
 	slices.SortFunc(snapshot, func(a, b app.Process) int { return int(a.PID) - int(b.PID) })
 	return snapshot, nil

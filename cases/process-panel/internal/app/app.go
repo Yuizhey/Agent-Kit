@@ -3,11 +3,21 @@ package app
 import (
 	"context"
 	"errors"
+
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 )
 
 type Process struct {
-	PID  int32  `json:"pid"`
-	Name string `json:"name"`
+	PID               int32    `json:"pid"`
+	Name              string   `json:"name"`
+	ParentPID         int32    `json:"parentPid"`
+	StartedAt         int64    `json:"startedAt"`
+	WorkingDirectory  string   `json:"workingDirectory"`
+	Command           string   `json:"command"`
+	LaunchSource      string   `json:"launchSource"`
+	LikelyDevelopment bool     `json:"likelyDevelopment"`
+	Project           string   `json:"project,omitempty"`
+	Ports             []uint32 `json:"ports"`
 }
 
 type Theme string
@@ -31,14 +41,32 @@ type ThemeStore interface {
 type Panel struct {
 	processes ProcessSource
 	settings  ThemeStore
+	manager   *control.Manager
 }
 
 func New(processes ProcessSource, settings ThemeStore) *Panel {
-	return &Panel{processes: processes, settings: settings}
+	store, _ := settings.(control.Store)
+	return NewWithControl(processes, settings, control.New(store))
+}
+
+func NewWithControl(processes ProcessSource, settings ThemeStore, manager *control.Manager) *Panel {
+	return &Panel{processes: processes, settings: settings, manager: manager}
 }
 
 func (p *Panel) Processes(ctx context.Context) ([]Process, error) {
-	return p.processes.List(ctx)
+	snapshot, err := p.processes.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	entries := p.manager.Entries()
+	for i := range snapshot {
+		for _, entry := range entries {
+			if snapshot[i].PID == entry.Identity.PID && snapshot[i].StartedAt == entry.Identity.StartedAt && entry.Running && entry.PanelLaunched {
+				snapshot[i].LaunchSource = "Panel"
+			}
+		}
+	}
+	return snapshot, nil
 }
 
 func (p *Panel) Theme(ctx context.Context) (Theme, error) {
@@ -51,3 +79,5 @@ func (p *Panel) SaveTheme(ctx context.Context, theme Theme) error {
 	}
 	return p.settings.SaveTheme(ctx, theme)
 }
+
+func (p *Panel) Control() *control.Manager { return p.manager }

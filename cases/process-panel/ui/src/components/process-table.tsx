@@ -14,6 +14,10 @@ const column = createColumnHelper<Process>()
 const columns = [
   column.accessor('name', { header: 'Process name' }),
   column.accessor('pid', { header: 'PID' }),
+  column.accessor('likelyDevelopment', { header: 'Type', cell: info => info.getValue() ? 'Likely development' : 'Other' }),
+  column.accessor('launchSource', { header: 'Launch source' }),
+  column.accessor('ports', { header: 'Listening ports', cell: info => info.getValue()?.join(', ') || 'None found', enableSorting: false }),
+  column.display({ id: 'inspect', header: 'Details', cell: info => <a href={`#processes?pid=${info.row.original.pid}&startedAt=${info.row.original.startedAt}`}>Inspect</a> }),
 ]
 
 const sorts = {
@@ -25,7 +29,7 @@ export function ProcessTable({ processes, preview }: { processes: Process[], pre
   const [filter, setFilter] = useState('')
   const [sorting, setSorting] = useState<SortingState>([{ id: 'pid', desc: true }])
   const displayed = useMemo(() => {
-    if (preview) return processes.slice(-12)
+    if (preview) return processes.filter(process => process.likelyDevelopment).slice(-12)
     const term = filter.trim().toLowerCase()
     return processes.filter(({ name, pid }) => name.toLowerCase().includes(term) || String(pid) === term)
   }, [filter, preview, processes])

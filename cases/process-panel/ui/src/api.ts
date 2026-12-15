@@ -1,6 +1,14 @@
 export type Process = {
   pid: number
   name: string
+  parentPid: number
+  startedAt: number
+  workingDirectory: string
+  command: string
+  launchSource: string
+  likelyDevelopment: boolean
+  project?: string
+  ports: number[]
 }
 
 export type Theme = 'light' | 'dark'
@@ -8,7 +16,7 @@ export type Theme = 'light' | 'dark'
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   if (!response.ok) {
-    throw new Error(`Request failed (${response.status})`)
+    throw new Error((await response.text()).trim() || `Request failed (${response.status})`)
   }
   return response.json()
 }
@@ -30,3 +38,16 @@ export function saveTheme(theme: Theme) {
     body: JSON.stringify({ theme }),
   })
 }
+
+export type Identity = { pid: number, startedAt: number }
+export type Parameters = { executable: string, args: string[], directory: string }
+export type Managed = { identity: Identity, parameters: Parameters, panelLaunched: boolean, outputAvailable: boolean, running: boolean, gracefulAvailable: boolean }
+export function readManaged() { return request<Managed[]>('/api/control') }
+export function control(action: string, identity?: Identity, parameters?: Parameters, confirmed = false) {
+  return request<{ identity: Identity }>(`/api/control/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identity, parameters, confirmed }) })
+}
+export function readLogs(identity: Identity) { return request<{ output: string, available: boolean }>(`/api/logs?pid=${identity.pid}&startedAt=${identity.startedAt}`) }
+
+export function readEligibility(identity: Identity) { return request<{ eligible: boolean }>(`/api/control/eligibility?pid=${identity.pid}&startedAt=${identity.startedAt}`) }
+
+export function openDirectory(identity: Identity) { return request('/api/open-directory', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identity }) }) }
