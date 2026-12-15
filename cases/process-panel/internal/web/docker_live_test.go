@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +19,10 @@ import (
 	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/compose"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/docker"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/host"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/web"
 )
 
@@ -271,5 +275,151 @@ func TestDockerComposeGroupThroughHTTP(t *testing.T) {
 	_, _, downstream = snapshot()
 	if downstream.State != "running" {
 		t.Fatalf("restart stopped a container with a missing dependency: %s", downstream.State)
+	}
+}
+
+func TestProjectGroupStopPreservesSharedDatabase(t *testing.T) {
+	if os.Getenv("PROCESS_PANEL_DOCKER_TEST") != "1" {
+		t.Skip("set PROCESS_PANEL_DOCKER_TEST=1 on a Docker-enabled runner")
+	}
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	const model = `
+services:
+  app:
+    image: postgres:18-alpine3.23
+    command: ["sleep", "300"]
+    stop_grace_period: 1s
+  database:
+    image: postgres:18-alpine3.23
+    environment:
+      POSTGRES_PASSWORD: disposable-test-password
+    stop_grace_period: 1s
+`
+	if err := os.WriteFile(filepath.Join(directory, "compose.yaml"), []byte(model), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name := compose.ProjectName(directory)
+	compose := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-p", name}, args...)...)
+		cmd.Dir = directory
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w\n%s", err, output)
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		if err := compose("down", "--volumes"); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := compose("up", "-d", "--pull", "missing", "database"); err != nil {
+		t.Fatal(err)
+	}
+	manager := control.NewWithServiceLookup(nil, func(int32) (bool, error) { return false, nil })
+	panel := app.NewWithControl(host.Processes{}, nil, manager)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); panel.MonitorProjects(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		for _, entry := range manager.Entries() {
+			if entry.Running {
+				_ = manager.Stop(entry.Identity, true, false)
+			}
+		}
+	})
+	handler := web.Handler(panel, fstest.MapFS{})
+	var projects app.Projects
+	for _, path := range []string{directory, other} {
+		groupRequest(t, handler, "POST", "/api/projects", map[string]string{"directory": path}, &projects, 200)
+	}
+	primary := projects.Projects[0]
+	parameters := control.Parameters{Executable: "docker", Args: []string{"compose", "up", "--pull", "missing"}, Directory: directory}
+	groupRequest(t, handler, "PUT", "/api/projects/components", map[string]any{
+		"directory": directory, "components": []app.Component{{Name: "Compose", Parameters: parameters, Compose: true}},
+	}, nil, 200)
+	groupRequest(t, handler, "POST", "/api/projects/actions/start", app.ProjectAction{Directory: directory}, nil, 200)
+	var snapshot docker.Snapshot
+	var application, database docker.Container
+	deadline := time.Now().Add(25 * time.Second)
+	for application.State != "running" && time.Now().Before(deadline) {
+		groupRequest(t, handler, "GET", "/api/docker", nil, &snapshot, 200)
+		for _, container := range snapshot.Containers {
+			switch container.Name {
+			case name + "-app-1":
+				application = container
+			case name + "-database-1":
+				database = container
+			}
+		}
+		if application.State != "running" {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+	if application.State != "running" || database.State != "running" {
+		t.Fatalf("Compose fixtures are unavailable: %s", snapshot.DockerError)
+	}
+	groupRequest(t, handler, "PUT", "/api/projects/components", map[string]any{
+		"directory": directory, "components": []app.Component{{Name: "Compose", Parameters: parameters}},
+	}, nil, 400)
+	var preview app.GroupPreview
+	previewPath := "/api/group-stop?kind=project&value=" + url.QueryEscape(primary.ID)
+	groupRequest(t, handler, "GET", previewPath, nil, &preview, 200)
+	if len(preview.Targets) != 0 {
+		t.Fatalf("unmanaged containers appeared in the preview: %+v", preview)
+	}
+	for id, dirs := range map[string][]string{
+		application.ID: {directory},
+		database.ID:    {directory, projects.Projects[1].Copies[0].Directory},
+	} {
+		groupRequest(t, handler, "PUT", "/api/projects/container", app.ContainerUpdate{
+			Scope: snapshot.Scope, ID: id,
+			ContainerSettings: app.ContainerSettings{Managed: true, Directories: dirs},
+		}, nil, 200)
+	}
+	groupRequest(t, handler, "GET", "/api/projects/stop-preview?directory="+url.QueryEscape(directory), nil, nil, 400)
+	groupRequest(t, handler, "GET", previewPath, nil, &preview, 200)
+	if len(preview.Targets) != 2 {
+		t.Fatalf("expected two Compose services in project preview: %+v", preview)
+	}
+	var selected []string
+	for _, target := range preview.Targets {
+		if target.Compose != name || target.Shared != (target.Container == database.ID) {
+			t.Fatalf("unexpected target: %+v", target)
+		}
+		if !target.Shared {
+			selected = append(selected, target.Key)
+		}
+	}
+	groupRequest(t, handler, "POST", "/api/group-stop", app.GroupStop{
+		Scope:   app.StopScope{Kind: "project", Value: primary.ID},
+		Preview: preview, Selected: selected, Confirmed: true,
+	}, nil, 200)
+	if err := compose("exec", "-T", "database", "pg_isready", "-t", "10"); err != nil {
+		// The freshly started server can still be initializing.
+		deadline := time.Now().Add(15 * time.Second)
+		for err != nil && time.Now().Before(deadline) {
+			time.Sleep(500 * time.Millisecond)
+			err = compose("exec", "-T", "database", "pg_isready", "-t", "10")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	groupRequest(t, handler, "GET", "/api/docker", nil, &snapshot, 200)
+	remaining := map[string]string{}
+	for _, container := range snapshot.Containers {
+		remaining[container.ID] = container.State
+	}
+	if remaining[application.ID] != "exited" || remaining[database.ID] != "running" {
+		t.Fatalf("expected stopped app and running database, got %q and %q", remaining[application.ID], remaining[database.ID])
 	}
 }

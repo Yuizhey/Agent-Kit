@@ -12,6 +12,10 @@ import (
 )
 
 func projectRequest[T any](apply func(*http.Request, T) error, panel *app.Panel) http.HandlerFunc {
+	return jsonCommand(apply, panel.Projects)
+}
+
+func jsonCommand[T, R any](apply func(*http.Request, T) error, result func() (R, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if media != "application/json" {
@@ -21,16 +25,16 @@ func projectRequest[T any](apply func(*http.Request, T) error, panel *app.Panel)
 		var payload T
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 		if decoder.Decode(&payload) != nil || decoder.Decode(new(any)) != io.EOF {
-			http.Error(w, "Invalid project request", http.StatusBadRequest)
+			http.Error(w, "Invalid request", http.StatusBadRequest)
 			return
 		}
 		if err := apply(r, payload); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		snapshot, err := panel.Projects()
+		snapshot, err := result()
 		if err != nil {
-			serverError(w, "read projects", err)
+			serverError(w, "read command result", err)
 			return
 		}
 		writeJSON(w, snapshot)
@@ -58,6 +62,9 @@ func projectRoutes(api *http.ServeMux, panel *app.Panel) {
 	}, panel))
 	api.HandleFunc("PUT /api/projects/association", projectRequest(func(_ *http.Request, value app.Association) error {
 		return panel.AssociateProject(value)
+	}, panel))
+	api.HandleFunc("PUT /api/projects/container", projectRequest(func(r *http.Request, value app.ContainerUpdate) error {
+		return panel.SaveContainer(r.Context(), value)
 	}, panel))
 	api.HandleFunc("PUT /api/projects/components", projectRequest(func(_ *http.Request, value struct {
 		Directory  string          `json:"directory"`

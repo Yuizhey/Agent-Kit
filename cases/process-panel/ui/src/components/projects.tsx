@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import {
-  changeProjects, readProcesses, readProjects, readStopPreview,
+  changeProjects, readDocker, readProcesses, readProjects, readStopPreview,
   type ComponentSettings, type Process, type Projects, type StopTarget, type WorkingCopy,
 } from '../api'
 import { Button } from './button'
+import { GroupStop } from './group-stop'
 
 const projectsKey = ['projects'] as const
 const identity = (process: Process) => ({ pid: process.pid, startedAt: process.startedAt })
@@ -45,7 +46,8 @@ export function ProjectsView() {
   const projects = registry.data?.projects ?? []
   const copies = projects.flatMap(project => project.copies)
   const copy = copies.find(item => item.directory === selectedCopy) ?? copies[0]
-  const availableProcesses = (processes.data ?? []).filter(process => process.startedAt && process.workingDirectory)
+  const project = projects.find(item => item.copies.includes(copy))
+  const availableProcesses = (processes.data ?? []).filter(process => process.startedAt)
   const selectedProcess = availableProcesses.find(process => processKey(process) === processSelection)
 
   return <div className="project-layout">
@@ -69,17 +71,20 @@ export function ProjectsView() {
             {process.name} · PID {process.pid}
           </option>)}
         </select></label>
-        <Button disabled={!selectedProcess || busy} onClick={() => {
+        <Button disabled={!selectedProcess?.workingDirectory || busy} onClick={() => {
           if (selectedProcess) void change('', { identity: identity(selectedProcess) })
         }}>Add from process</Button>
       </div>
       {selectedProcess && <div className="project-row">
-        <span>{selectedProcess.project
-          ? `${selectedProcess.project} (${selectedProcess.projectAssociation === 'confirmed' ? 'confirmed' : 'suggested'})`
-          : 'Unassigned'}</span>
+        <span>{selectedProcess.memberships?.map(item => `${item.project} (${item.confirmed ? 'confirmed' : 'suggested'})`).join(', ') || 'Unassigned'}</span>
         <Button disabled={!copy || busy} onClick={() => void change('/association', { identity: identity(selectedProcess), directory: copy.directory }, 'PUT')}>
           Assign to selected working copy
         </Button>
+        <Button disabled={!copy || busy} onClick={() => {
+          if (!copy) return
+          const existing = (selectedProcess.memberships ?? []).filter(item => item.confirmed).map(item => item.directory)
+          void change('/association', { identity: identity(selectedProcess), directories: [...new Set([...existing, copy.directory])] }, 'PUT')
+        }}>Also assign to selected working copy</Button>
         <Button disabled={busy} onClick={() => void change('/association', { identity: identity(selectedProcess), directory: '' }, 'PUT')}>Unassign process</Button>
       </div>}
     </section>
@@ -90,18 +95,21 @@ export function ProjectsView() {
           {project.copies.map(item => <option key={item.directory} value={item.directory}>{item.directory}</option>)}
         </optgroup>)}
       </select></label>
+      {project && <GroupStop scope={{ kind: 'project', value: project.id }} label={`Stop project ${project.name}…`} />}
+      <GroupStop scope={{ kind: 'copy', value: copy.directory }} label="Stop working copy…" />
       <CopyControls key={copy.directory} copy={copy} change={change} busy={busy} onError={setNotice} />
     </section>}
+    <ContainerProjects copies={copies} registry={registry.data} change={change} busy={busy} />
     {!copy && registry.isSuccess && <p className="notice">Add a folder or running process to save a project.</p>}
   </div>
 }
 
 function CopyControls({ copy, change, busy, onError }: { copy: WorkingCopy, change: Change, busy: boolean, onError: (message: string) => void }) {
   const [draft, setDraft] = useState<ComponentSettings[] | null>(null)
-  const [confirmation, setConfirmation] = useState<{ action: 'stop' | 'restart' | 'retry', targets: StopTarget[], component?: string } | null>(null)
+  const [confirmation, setConfirmation] = useState<{ action: 'restart' | 'retry', targets: StopTarget[], component?: string } | null>(null)
   const components = copy.components ?? []
   const action = (name: string, details = {}) => change(`/actions/${name}`, { directory: copy.directory, ...details })
-  const preview = async (action: 'stop' | 'restart') => {
+  const preview = async (action: 'restart') => {
     try { setConfirmation({ action, targets: await readStopPreview(copy.directory) }) }
     catch (error) { onError((error as Error).message) }
   }
@@ -112,14 +120,13 @@ function CopyControls({ copy, change, busy, onError }: { copy: WorkingCopy, chan
   return <>
     <div className="project-row" aria-label="Project actions">
       <Button disabled={busy || components.length === 0} onClick={() => void action('start')}>Start</Button>
-      <Button disabled={busy} onClick={() => void preview('stop')}>Stop…</Button>
       <Button disabled={busy || components.length === 0} onClick={() => void preview('restart')}>Restart…</Button>
       <Button disabled={busy || draft !== null} onClick={() => setDraft(components)}>Edit launch commands</Button>
     </div>
     {confirmation && <section className="project-confirm" aria-label="Stop preview">
       <h3>Stop preview</h3>
       {confirmation.targets.length
-        ? <ul>{confirmation.targets.map(target => <li key={target.identity.pid}>{target.name} · PID {target.identity.pid}</li>)}</ul>
+        ? <ul>{confirmation.targets.map(target => <li key={target.identity.pid}>{target.name} · PID {target.identity.pid}{target.force && ' · Force quit'}{target.containers && ` · Containers: ${target.containers}`}{target.members && ` · Also stops ${target.members}`}</li>)}</ul>
         : <p>No running managed processes in this working copy.</p>}
       <div className="project-row">
         <Button disabled={busy} onClick={async () => {
@@ -184,4 +191,40 @@ function CopyControls({ copy, change, busy, onError }: { copy: WorkingCopy, chan
 
 function emptyComponent(directory: string): ComponentSettings {
   return { name: '', parameters: { executable: '', args: [], directory }, compose: false, dependencies: [], readyPort: 0, autoRecover: false }
+}
+
+function ContainerProjects({ copies, registry, change, busy }: { copies: WorkingCopy[], registry?: Projects, change: Change, busy: boolean }) {
+  const [open, setOpen] = useState(false)
+  const docker = useQuery({ queryKey: ['docker-inventory'], queryFn: readDocker, enabled: open })
+  const [selected, setSelected] = useState('')
+  const snapshot = docker.data
+  const container = snapshot?.containers.find(item => item.id === selected)
+  const scope = snapshot?.scope
+  const config = scope ? registry?.containers?.[scope]?.[selected] : undefined
+  return <section className="surface project-section" aria-label="Container associations">
+    <h2>Container associations</h2>
+    {!open ? <Button onClick={() => setOpen(true)}>Choose a container</Button> : <>
+      {docker.isError && <p role="alert">{docker.error.message}</p>}
+      {snapshot?.dockerError && <p role="status">{snapshot.dockerError}</p>}
+      <label>Container <select value={selected} onChange={event => setSelected(event.target.value)}>
+        <option value="">Select a container</option>
+        {snapshot?.containers.map(item => <option key={item.id} value={item.id}>{item.name}{item.group && ` · ${item.group}`}</option>)}
+      </select></label>
+      {scope && container && <form key={`${scope}:${selected}:${JSON.stringify(config)}`} onSubmit={event => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        void change('/container', { scope, id: container.id, managed: data.has('managed'), directories: data.getAll('directory') }, 'PUT')
+      }}>
+        <label><input type="checkbox" name="managed" defaultChecked={config?.managed} /> Manage this container</label>
+        <fieldset>
+          <legend>Associated working copies</legend>
+          {copies.map(copy => <div key={copy.directory}><label>
+            <input type="checkbox" name="directory" value={copy.directory} defaultChecked={config?.directories?.includes(copy.directory)} />
+            {copy.directory}
+          </label></div>)}
+        </fieldset>
+        <Button type="submit" disabled={busy}>Save container settings</Button>
+      </form>}
+    </>}
+  </section>
 }

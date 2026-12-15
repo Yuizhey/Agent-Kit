@@ -55,3 +55,9 @@ func signalProject(p *process.Process, force bool) error {
 }
 
 func projectGroupAlive(_ int32) bool { return false }
+
+// Windows does not expose a process's console group through process discovery.
+func ProcessGroup(_ int32) int32 { return 0 }
+
+// A console break targets a group. Use a single-PID force quit for reviewed stops.
+const ReviewedStopForcesPID = true

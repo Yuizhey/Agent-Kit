@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ type Usage struct {
 }
 
 type Snapshot struct {
+	Scope        string      `json:"scope,omitempty"`
 	Containers   []Container `json:"containers"`
 	Groups       []Group     `json:"groups"`
 	DockerError  string      `json:"dockerError,omitempty"`
@@ -73,6 +75,18 @@ func engine(ctx context.Context) (*client.Client, string, error) {
 }
 
 func (s *Service) Snapshot(ctx context.Context) Snapshot {
+	return s.snapshot(ctx, true)
+}
+
+func (s *Service) Inventory(ctx context.Context) Snapshot {
+	return s.snapshot(ctx, false)
+}
+
+func daemonScope(host string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(host)))
+}
+
+func (s *Service) snapshot(ctx context.Context, withDetails bool) Snapshot {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	snapshot := Snapshot{Containers: []Container{}, Groups: []Group{}}
@@ -87,9 +101,12 @@ func (s *Service) Snapshot(ctx context.Context) Snapshot {
 		snapshot.DockerError = err.Error()
 		return snapshot
 	}
+	snapshot.Scope = daemonScope(host)
 	snapshot.Groups = groups(host, list.Items)
-	if _, err := composeStartOptions(ctx, host); err != nil {
-		snapshot.ComposeError = err.Error()
+	if withDetails {
+		if _, err := composeStartOptions(ctx, host); err != nil {
+			snapshot.ComposeError = err.Error()
+		}
 	}
 	for _, item := range list.Items {
 		name := item.ID
@@ -113,7 +130,9 @@ func (s *Service) Snapshot(ctx context.Context) Snapshot {
 		snapshot.Containers = append(snapshot.Containers, info)
 	}
 	slices.SortFunc(snapshot.Containers, func(a, b Container) int { return strings.Compare(a.Name, b.Name) })
-	sampleContainers(ctx, api, snapshot.Containers)
+	if withDetails {
+		sampleContainers(ctx, api, snapshot.Containers)
+	}
 	return snapshot
 }
 
@@ -134,6 +153,17 @@ func (s *Service) ContainerAction(ctx context.Context, id, action string, confir
 	if !confirmed {
 		return ErrConfirmationRequired
 	}
+	return s.containerAction(ctx, "", id, action)
+}
+
+func (s *Service) StopManagedContainer(ctx context.Context, scope, id string) error {
+	if scope == "" {
+		return errors.New("Docker daemon is unavailable")
+	}
+	return s.containerAction(ctx, scope, id, "stop")
+}
+
+func (s *Service) containerAction(ctx context.Context, scope, id, action string) error {
 	if !fullContainerID.MatchString(id) {
 		return errors.New("invalid container ID")
 	}
@@ -141,11 +171,14 @@ func (s *Service) ContainerAction(ctx context.Context, id, action string, confir
 	defer s.actionMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	api, _, err := engine(ctx)
+	api, host, err := engine(ctx)
 	if err != nil {
 		return err
 	}
 	defer api.Close()
+	if scope != "" && daemonScope(host) != scope {
+		return errors.New("Docker context changed. Review the stop again.")
+	}
 	result, err := api.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return err

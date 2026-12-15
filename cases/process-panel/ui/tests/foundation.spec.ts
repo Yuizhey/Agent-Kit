@@ -297,3 +297,57 @@ test('shows Docker availability and controls containers, Compose groups, and log
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('Stop All keeps pins and resets one-time exclusions', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'process-stop-all-'))
+  const panel = spawn(join(binDir, 'process-panel' + suffix), ['-port', '0', '-data-dir', root], {
+    env: { ...process.env, DOCKER_CONTEXT: '', DOCKER_HOST: 'tcp://127.0.0.1:1' },
+  })
+  const closed = new Promise(resolve => panel.once('close', resolve))
+  const output = createInterface({ input: panel.stdout })
+  const fixtures: { pid: number, startedAt: number }[] = []
+  let serviceURL = ''
+  try {
+    const [line] = await once(output, 'line', { signal: AbortSignal.timeout(10_000) })
+    serviceURL = String(line).split('listening at ')[1]
+    for (let index = 0; index < 3; index++) {
+      const response = await page.request.post(`${serviceURL}/api/control/launch`, {
+        data: { parameters: { executable: join(binDir, fixtureName), directory: root, args: ['worker'] } },
+      })
+      expect(response.ok(), await response.text()).toBeTruthy()
+      fixtures.push((await response.json()).identity)
+    }
+    const [pinned, excluded, stopped] = fixtures
+    await page.goto(serviceURL)
+    await page.getByRole('button', { name: 'Stop All…', exact: true }).click()
+    const preview = page.getByRole('region', { name: 'Group stop preview' })
+    const selection = (pid: number) => preview.getByRole('checkbox', { name: new RegExp(`PID ${pid}(?:$| ·)`) })
+    await preview.getByRole('button', { name: new RegExp(`^Pin .*PID ${pinned.pid}$`) }).click()
+    await expect(selection(pinned.pid)).toBeDisabled()
+    await selection(excluded.pid).uncheck()
+    await preview.getByRole('button', { name: 'Confirm group stop' }).click()
+    await expect(page.getByRole('status', { name: '' }).filter({ hasText: 'Stop requested for the reviewed items.' })).toBeVisible()
+
+    const running = async () => {
+      const response = await page.request.get(`${serviceURL}/api/control`)
+      const entries: { identity: { pid: number }, running: boolean }[] = await response.json()
+      return entries.filter(item => item.running).map(item => item.identity.pid).sort()
+    }
+    await expect.poll(running).toEqual([pinned.pid, excluded.pid].sort())
+    await page.reload()
+    await page.getByRole('button', { name: 'Stop All…', exact: true }).click()
+    await expect(selection(stopped.pid)).toHaveCount(0)
+    await expect(selection(pinned.pid)).toBeDisabled()
+    await expect(selection(excluded.pid)).toBeChecked()
+    await preview.getByRole('button', { name: 'Confirm group stop' }).click()
+    await expect.poll(running).toEqual([pinned.pid])
+  } finally {
+    for (const identity of fixtures) {
+      await page.request.post(`${serviceURL}/api/control/force`, { data: { identity } }).catch(() => undefined)
+    }
+    output.close()
+    panel.kill()
+    await closed
+    await rm(root, { recursive: true, force: true })
+  }
+})

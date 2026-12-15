@@ -32,13 +32,16 @@ type Project struct {
 	Copies []WorkingCopy `json:"copies"`
 }
 type Association struct {
-	Identity  control.Identity `json:"identity"`
-	Directory string           `json:"directory"`
+	Identity    control.Identity `json:"identity"`
+	Directory   string           `json:"directory"`
+	Directories []string         `json:"directories,omitempty"`
 }
 type Projects struct {
-	Projects     []Project     `json:"projects"`
-	Watches      []string      `json:"watches"`
-	Associations []Association `json:"associations"`
+	Containers   map[string]map[string]ContainerSettings `json:"containers,omitempty"`
+	Pins         map[string]bool                         `json:"pins,omitempty"`
+	Projects     []Project                               `json:"projects"`
+	Watches      []string                                `json:"watches"`
+	Associations []Association                           `json:"associations"`
 }
 type projectStore interface {
 	LoadProjects(context.Context) ([]byte, error)
@@ -156,6 +159,8 @@ func (s *Projects) copy(path string) *WorkingCopy {
 	return nil
 }
 func (p *Panel) AddProject(ctx context.Context, path string, identity control.Identity) error {
+	p.groupStopMu.Lock()
+	defer p.groupStopMu.Unlock()
 	var found Process
 	if identity != (control.Identity{}) {
 		processes, err := p.processes.List(ctx)
@@ -189,7 +194,19 @@ func (p *Panel) AddProject(ctx context.Context, path string, identity control.Id
 	return p.changeProjects(func(s *Projects) error {
 		copy := s.addCopy(ctx, path)
 		if found.PID > 0 {
-			s.associate(Association{Identity: identity, Directory: path})
+			var directories []string
+			index := slices.IndexFunc(s.Associations, func(a Association) bool { return a.Identity == identity })
+			if index >= 0 {
+				directories = slices.Clone(s.Associations[index].directories())
+			}
+			if !slices.Contains(directories, path) {
+				directories = append(directories, path)
+			}
+			if len(directories) == 1 {
+				s.associate(Association{Identity: identity, Directory: path})
+			} else {
+				s.associate(Association{Identity: identity, Directories: directories})
+			}
 			if found.Command != "" && !slices.ContainsFunc(copy.Suggestions, func(s Suggestion) bool { return s.Command == found.Command }) {
 				copy.Suggestions = append(copy.Suggestions, Suggestion{Command: found.Command, Parameters: parameters})
 			}
@@ -209,12 +226,14 @@ func (s *Projects) associate(value Association) {
 	s.Associations[i] = value
 }
 func (p *Panel) AssociateProject(value Association) error {
+	p.groupStopMu.Lock()
+	defer p.groupStopMu.Unlock()
 	if value.Identity.PID <= 0 || value.Identity.StartedAt <= 0 {
 		return control.ErrIdentity
 	}
 	return p.changeProjects(func(s *Projects) error {
-		if value.Directory != "" && s.copy(value.Directory) == nil {
-			return errors.New("working copy is not saved")
+		if err := s.validateDirectories(value.directories()); err != nil {
+			return err
 		}
 		s.associate(value)
 		return nil
@@ -246,27 +265,76 @@ func (p *Panel) applyProjects(snapshot []Process) {
 	p.projects.data.applyAssociations(snapshot)
 }
 
-func (s *Projects) applyAssociations(snapshot []Process) {
-	for i := range snapshot {
-		proc := &snapshot[i]
-		var selected string
-		if index := slices.IndexFunc(s.Associations, func(a Association) bool { return a.Identity == processID(*proc) }); index >= 0 {
-			selected = s.Associations[index].Directory
-			proc.ProjectAssociation = "confirmed"
+type Membership struct {
+	ProjectID string `json:"projectId"`
+	Project   string `json:"project"`
+	Directory string `json:"directory"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+func (a Association) directories() []string {
+	if len(a.Directories) > 0 {
+		return a.Directories
+	}
+	if a.Directory != "" {
+		return []string{a.Directory}
+	}
+	return nil
+}
+
+func (s *Projects) validateDirectories(directories []string) error {
+	for _, directory := range directories {
+		if s.copy(directory) == nil {
+			return errors.New("working copy is not saved")
 		}
-		for _, project := range s.Projects {
-			for _, copy := range project.Copies {
-				if proc.ProjectAssociation == "confirmed" {
-					if copy.Directory == selected {
-						proc.Project, proc.WorkingCopy = project.Name, selected
-					}
-				} else if len(copy.Directory) > len(proc.WorkingCopy) && workspace.Contains(proc.WorkingDirectory, copy.Directory) {
-					proc.Project, proc.WorkingCopy = project.Name, copy.Directory
-				}
+	}
+	return nil
+}
+
+func (s *Projects) memberships(directories []string, confirmed bool) []Membership {
+	var memberships []Membership
+	for _, project := range s.Projects {
+		for _, copy := range project.Copies {
+			if slices.Contains(directories, copy.Directory) {
+				memberships = append(memberships, Membership{project.ID, project.Name, copy.Directory, confirmed})
 			}
 		}
 	}
+	return memberships
 }
+
+func (s *Projects) applyAssociations(snapshot []Process) {
+	for i := range snapshot {
+		proc := &snapshot[i]
+		id := processID(*proc)
+		var directories []string
+		index := slices.IndexFunc(s.Associations, func(a Association) bool { return a.Identity == id })
+		if index >= 0 {
+			directories = slices.Clone(s.Associations[index].directories())
+			proc.ProjectAssociation = "confirmed"
+		}
+		var best string
+		for _, project := range s.Projects {
+			for _, copy := range project.Copies {
+				if id.PID > 0 && slices.ContainsFunc(copy.Components, func(c Component) bool { return c.Identity == id }) {
+					directories = append(directories, copy.Directory)
+					proc.ProjectAssociation = "confirmed"
+				}
+				if len(copy.Directory) > len(best) && workspace.Contains(proc.WorkingDirectory, copy.Directory) {
+					best = copy.Directory
+				}
+			}
+		}
+		if proc.ProjectAssociation != "confirmed" && best != "" {
+			directories = []string{best}
+		}
+		proc.Memberships = s.memberships(directories, proc.ProjectAssociation == "confirmed")
+		if len(proc.Memberships) > 0 {
+			proc.Project, proc.WorkingCopy = proc.Memberships[0].Project, proc.Memberships[0].Directory
+		}
+	}
+}
+
 func (p *Panel) refreshProjects(ctx context.Context) error {
 	p.projects.mu.Lock()
 	defer p.projects.mu.Unlock()

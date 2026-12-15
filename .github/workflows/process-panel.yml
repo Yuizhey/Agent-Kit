@@ -42,7 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           PROCESS_PANEL_DOCKER_TEST: '1'
-        run: go test ./internal/web -run '^TestDockerComposeGroupThroughHTTP$' -count=1 -v
+        run: go test ./internal/web -run '^Test(DockerComposeGroupThroughHTTP|ProjectGroupStopPreservesSharedDatabase)$' -count=1 -v
       - name: Build the service and process fixture
         run: go build -o bin/ ./cmd/...
       - name: Install Chromium and system dependencies

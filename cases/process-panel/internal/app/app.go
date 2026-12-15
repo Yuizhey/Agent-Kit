@@ -3,24 +3,28 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/docker"
 )
 
 type Process struct {
-	WorkingCopy        string   `json:"workingCopy,omitempty"`
-	ProjectAssociation string   `json:"projectAssociation,omitempty"`
-	PID                int32    `json:"pid"`
-	Name               string   `json:"name"`
-	ParentPID          int32    `json:"parentPid"`
-	StartedAt          int64    `json:"startedAt"`
-	WorkingDirectory   string   `json:"workingDirectory"`
-	Command            string   `json:"command"`
-	LaunchSource       string   `json:"launchSource"`
-	LikelyDevelopment  bool     `json:"likelyDevelopment"`
-	Project            string   `json:"project,omitempty"`
-	Ports              []uint32 `json:"ports"`
+	Agent              string       `json:"agent,omitempty"`
+	Session            string       `json:"session,omitempty"`
+	Memberships        []Membership `json:"memberships,omitempty"`
+	WorkingCopy        string       `json:"workingCopy,omitempty"`
+	ProjectAssociation string       `json:"projectAssociation,omitempty"`
+	PID                int32        `json:"pid"`
+	Name               string       `json:"name"`
+	ParentPID          int32        `json:"parentPid"`
+	StartedAt          int64        `json:"startedAt"`
+	WorkingDirectory   string       `json:"workingDirectory"`
+	Command            string       `json:"command"`
+	LaunchSource       string       `json:"launchSource"`
+	LikelyDevelopment  bool         `json:"likelyDevelopment"`
+	Project            string       `json:"project,omitempty"`
+	Ports              []uint32     `json:"ports"`
 }
 
 type Theme string
@@ -48,6 +52,7 @@ type Panel struct {
 	projects         projectRegistry
 	projectLoadError error
 	docker           docker.Service
+	groupStopMu      sync.Mutex
 }
 
 func New(processes ProcessSource, settings ThemeStore) *Panel {
@@ -71,6 +76,7 @@ func (p *Panel) Processes(ctx context.Context) ([]Process, error) {
 		for _, entry := range entries {
 			if snapshot[i].PID == entry.Identity.PID && snapshot[i].StartedAt == entry.Identity.StartedAt && entry.Running && entry.PanelLaunched {
 				snapshot[i].LaunchSource = "Panel"
+				snapshot[i].Agent, snapshot[i].Session = "", ""
 			}
 		}
 	}

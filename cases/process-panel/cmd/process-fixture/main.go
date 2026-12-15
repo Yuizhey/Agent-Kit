@@ -6,10 +6,20 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"time"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "supervise-worker" {
+		child := exec.Command(os.Args[0], "worker")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 2 && os.Args[1] == "wait-for-listener" {
 		conn, err := net.DialTimeout("tcp", os.Args[2], time.Second)
 		if err != nil {

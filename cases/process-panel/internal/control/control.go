@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ type Entry struct {
 	PanelLaunched     bool       `json:"panelLaunched"`
 	OutputAvailable   bool       `json:"outputAvailable"`
 	Running           bool       `json:"running"`
+	ProjectGroup      bool       `json:"-"`
 	GracefulAvailable bool       `json:"gracefulAvailable"`
 }
 type StoredProcess struct {
@@ -259,7 +261,7 @@ func (m *Manager) Entries() []Entry {
 	out := make([]Entry, 0, len(m.items))
 	for id, r := range m.items {
 		_, err := inspect(id)
-		out = append(out, Entry{id, r.params, r.panelLaunched, r.output != nil, r.running && err == nil, runtime.GOOS != "windows" || r.output != nil})
+		out = append(out, Entry{id, r.params, r.panelLaunched, r.output != nil, r.running && err == nil, r.projectGroup, runtime.GOOS != "windows" || r.output != nil})
 	}
 	return out
 }
@@ -314,6 +316,14 @@ func (m *Manager) launch(p Parameters, projectGroup bool) (Identity, error) {
 		prepareCommand(cmd)
 	}
 	cmd.Dir = p.Directory
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
+		case "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID":
+		default:
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
@@ -366,21 +376,36 @@ func (m *Manager) State(id Identity) (running, intentional bool) {
 	return running, record.intentional
 }
 
-func (m *Manager) stop(id Identity, force, confirmed bool) (stopErr error) {
+func (m *Manager) checkStopProtection(id Identity, panelLaunched bool) error {
 	if protected(id) {
 		return fmt.Errorf("%w: protected process or unavailable ancestry", ErrForbidden)
 	}
-	m.mu.Lock()
-	record, managed := m.items[id]
-	panelLaunched := managed && record.panelLaunched
-	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
-	m.mu.Unlock()
 	service, err := m.systemService(id.PID)
 	if err != nil {
 		return fmt.Errorf("%w: cannot inspect system services", ErrForbidden)
 	}
 	if service && !(panelLaunched && samePanelService(id.PID)) {
 		return fmt.Errorf("%w: system service", ErrForbidden)
+	}
+	return nil
+}
+
+func (m *Manager) GroupStopAllowed(id Identity) bool {
+	m.mu.Lock()
+	record := m.items[id]
+	launched := record != nil && record.panelLaunched
+	m.mu.Unlock()
+	return record != nil && m.checkStopProtection(id, launched) == nil
+}
+
+func (m *Manager) stop(id Identity, force, confirmed bool) (stopErr error) {
+	m.mu.Lock()
+	record, managed := m.items[id]
+	panelLaunched := managed && record.panelLaunched
+	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
+	m.mu.Unlock()
+	if err := m.checkStopProtection(id, panelLaunched); err != nil {
+		return err
 	}
 	if !managed {
 		if !confirmed {
@@ -506,6 +531,45 @@ func (m *Manager) Stop(id Identity, force, confirmed bool) error {
 	defer m.operation.Unlock()
 	return m.stop(id, force, confirmed)
 }
+
+// StopReviewed verifies process-group membership under the action lock.
+func (m *Manager) StopReviewed(id Identity, force bool, members string) error {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	m.mu.Lock()
+	record := m.items[id]
+	m.mu.Unlock()
+	if record == nil {
+		return ErrForbidden
+	}
+	if record.projectGroup && !ReviewedStopForcesPID {
+		pids, err := process.Pids()
+		if err != nil {
+			return err
+		}
+		var actual []int32
+		for _, pid := range pids {
+			if pid != id.PID && ProcessGroup(pid) == id.PID {
+				actual = append(actual, pid)
+			}
+		}
+		if GroupRevision(actual) != members {
+			return errors.New("process group changed. Review the current list")
+		}
+		for _, member := range m.Entries() {
+			if member.Running && slices.Contains(actual, member.Identity.PID) {
+				return errors.New("stop the independently managed group member first")
+			}
+		}
+	}
+	return m.stop(id, force, false)
+}
+
+func GroupRevision(members []int32) string {
+	slices.Sort(members)
+	return fmt.Sprint(members)
+}
+
 func (m *Manager) Restart(id Identity, p Parameters) (Identity, error) {
 	m.operation.Lock()
 	defer m.operation.Unlock()

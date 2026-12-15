@@ -10,6 +10,8 @@ import { createRoot } from 'react-dom/client'
 import { control, openDirectory, readEligibility, readLogs, readManaged, readProcesses, readTheme, saveTheme, themeKey, type Process, type Parameters } from './api'
 import { Button } from './components/button'
 import { ProcessTable } from './components/process-table'
+import { AgentsView } from './components/agents'
+import { GroupStop } from './components/group-stop'
 import { ProjectsView } from './components/projects'
 import './styles.css'
 
@@ -273,6 +275,7 @@ function App() {
       <main id="main-content" tabIndex={-1}>
         <header className="page-header">
           <h1>{page.label}</h1>
+          <GroupStop scope={{ kind: 'all', value: '' }} label="Stop All…" />
           <span className="local-label"><Terminal size={15} aria-hidden="true" /> Local machine</span>
         </header>
         {page.id === 'overview' || page.id === 'processes'
@@ -281,6 +284,7 @@ function App() {
             : page.id === 'ports' ? <Ports />
             : page.id === 'projects' ? <ProjectsView />
             : page.id === 'docker' ? <DockerView />
+            : page.id === 'agents' ? <AgentsView />
             : <p className="notice">This view is planned for a later release.</p>}
       </main>
     </div>
