@@ -48,10 +48,12 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherRoot := t.TempDir()
 	processes := &mutableProcesses{items: []app.Process{
 		{PID: 101, Name: "node", StartedAt: time.Now().Add(-30 * time.Hour).UnixMilli(), WorkingDirectory: root, LikelyDevelopment: true, Ports: []uint32{3000}, MemoryBytes: 1024},
 		{PID: 102, Name: "node", StartedAt: time.Now().Add(-28 * time.Hour).UnixMilli(), WorkingDirectory: root, LikelyDevelopment: true, Ports: []uint32{3001}, MemoryBytes: 2048},
 		{PID: 103, Name: "worker", StartedAt: time.Now().Add(-time.Hour).UnixMilli(), LikelyDevelopment: true, MemoryBytes: 512},
+		{PID: 104, Name: "node", StartedAt: time.Now().Add(-time.Hour).UnixMilli(), WorkingDirectory: otherRoot, LikelyDevelopment: true, Ports: []uint32{3002}, MemoryBytes: 256},
 	}}
 	db, err := settings.Open(filepath.Join(t.TempDir(), "settings.sqlite"))
 	if err != nil {
@@ -82,7 +84,7 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&overview); err != nil {
 		t.Fatal(err)
 	}
-	if overview.Processes != 3 || overview.ActiveProjects != 1 || overview.OccupiedPorts != 2 || len(overview.UnassignedProcesses) != 1 || overview.MemoryBytes != 3584 {
+	if overview.Processes != 4 || overview.ActiveProjects != 1 || overview.OccupiedPorts != 3 || len(overview.UnassignedProcesses) != 2 || overview.MemoryBytes != 3840 {
 		t.Fatalf("unexpected Overview aggregation: %+v", overview)
 	}
 	if len(overview.Projects) != 1 || !overview.Projects[0].Active || overview.Projects[0].Processes != 2 {
@@ -92,6 +94,9 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 	for _, item := range overview.Attention {
 		if item.Kind == "duplicate-server" {
 			duplicates++
+			if !strings.Contains(item.Detail, "2 node processes") {
+				t.Fatalf("unrelated servers were grouped as duplicates: %s", item.Detail)
+			}
 		}
 		if item.Kind == "long-runtime" {
 			longRuntimes++
@@ -133,7 +138,7 @@ func TestOverviewAggregatesResourcesAndStreamsLiveSnapshots(t *testing.T) {
 	if !scanner.Scan() || scanner.Text() != "event: overview" {
 		t.Fatalf("missing Overview SSE event: %v", scanner.Err())
 	}
-	if snapshot := readSnapshot(); snapshot.Processes != 3 {
+	if snapshot := readSnapshot(); snapshot.Processes != 4 {
 		t.Fatalf("initial Overview event had %d processes", snapshot.Processes)
 	}
 	processes.set(nil)

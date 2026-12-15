@@ -338,12 +338,20 @@ func runningContainers(snapshot docker.Snapshot) int {
 
 func attention(now time.Time, processes []Process, containers []docker.Container) []Attention {
 	var results []Attention
-	byName := map[string][]Process{}
+	type serverKey struct{ name, directory string }
+	byServer := map[serverKey][]Process{}
 	byPID := map[int32]bool{}
 	for _, process := range processes {
 		byPID[process.PID] = true
 		if process.LikelyDevelopment && len(process.Ports) > 0 {
-			byName[strings.ToLower(process.Name)] = append(byName[strings.ToLower(process.Name)], process)
+			directory := process.WorkingCopy
+			if directory == "" {
+				directory = process.WorkingDirectory
+			}
+			if directory != "" {
+				key := serverKey{name: strings.ToLower(process.Name), directory: directory}
+				byServer[key] = append(byServer[key], process)
+			}
 		}
 	}
 	for _, process := range processes {
@@ -354,7 +362,11 @@ func attention(now time.Time, processes []Process, containers []docker.Container
 		if process.Agent != "" && process.Session != "" && process.ParentPID > 1 && !byPID[process.ParentPID] {
 			results = append(results, Attention{Kind: "session-leftover", Title: "Agent session process remains", Detail: process.Name + " still carries a confirmed " + process.Agent + " session ID after its parent exited.", Suggestion: "Inspect the process before stopping it.", PID: process.PID, StartedAt: process.StartedAt})
 		}
-		group := byName[strings.ToLower(process.Name)]
+		directory := process.WorkingCopy
+		if directory == "" {
+			directory = process.WorkingDirectory
+		}
+		group := byServer[serverKey{name: strings.ToLower(process.Name), directory: directory}]
 		if len(group) > 1 && group[0].PID == process.PID {
 			results = append(results, Attention{Kind: "duplicate-server", Title: "Duplicate server instances", Detail: fmt.Sprintf("%d %s processes are listening on ports.", len(group), process.Name), Suggestion: "Compare their projects and ports before stopping an instance.", PID: process.PID, StartedAt: process.StartedAt})
 		}
