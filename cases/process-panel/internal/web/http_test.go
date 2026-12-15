@@ -268,6 +268,7 @@ func TestManagedProcessRestartAndOutput(t *testing.T) {
 	defer func() {
 		for _, id := range owned {
 			action("force", map[string]any{"identity": id})
+			waitForFixtureExit(t, int32(id.PID), id.StartedAt)
 		}
 	}()
 	status, second := action("launch", map[string]any{"parameters": params})
@@ -318,7 +319,13 @@ func TestManagedProcessRestartAndOutput(t *testing.T) {
 			t.Fatal("original changed after invalid restart")
 		}
 	}
-	status, replacement := action("restart", map[string]any{"identity": first.Identity})
+	restartAction := "restart"
+	restartBody := map[string]any{"identity": first.Identity}
+	if runtime.GOOS == "windows" {
+		restartAction = "force-restart"
+		restartBody["confirmed"] = true
+	}
+	status, replacement := action(restartAction, restartBody)
 	if status != http.StatusOK || replacement.Identity.PID == first.Identity.PID {
 		t.Fatalf("restart status %d, replacement %+v", status, replacement.Identity)
 	}
@@ -557,6 +564,7 @@ func TestManagedLaunchSurvivesServiceReinitialization(t *testing.T) {
 			started, err := p.CreateTime()
 			if err == nil && started == launch.Identity.StartedAt {
 				_ = p.Kill()
+				waitForFixtureExit(t, launch.Identity.PID, launch.Identity.StartedAt)
 			}
 		}
 	}()
@@ -597,4 +605,21 @@ func TestManagedLaunchSurvivesServiceReinitialization(t *testing.T) {
 		}
 	}
 	t.Fatal("managed launch was not restored")
+}
+
+func waitForFixtureExit(t *testing.T, pid int32, started int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p, err := process.NewProcess(pid)
+		if err != nil {
+			return
+		}
+		actual, err := p.CreateTime()
+		if err != nil || actual != started {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("test process %d did not exit", pid)
 }
