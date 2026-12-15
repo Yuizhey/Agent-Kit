@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/docker"
@@ -25,6 +26,9 @@ type Process struct {
 	LikelyDevelopment  bool         `json:"likelyDevelopment"`
 	Project            string       `json:"project,omitempty"`
 	Ports              []uint32     `json:"ports"`
+	CPUPercent         float64      `json:"cpuPercent"`
+	MemoryBytes        uint64       `json:"memoryBytes"`
+	CPUTimeSeconds     float64      `json:"-"`
 }
 
 type Theme string
@@ -53,6 +57,10 @@ type Panel struct {
 	projectLoadError error
 	docker           docker.Service
 	groupStopMu      sync.Mutex
+	monitoring       monitoringStore
+	monitorMu        sync.RWMutex
+	monitorSnapshot  Overview
+	cpuSamples       map[ProcessID]cpuSample
 }
 
 func New(processes ProcessSource, settings ThemeStore) *Panel {
@@ -62,6 +70,7 @@ func New(processes ProcessSource, settings ThemeStore) *Panel {
 
 func NewWithControl(processes ProcessSource, settings ThemeStore, manager *control.Manager) *Panel {
 	p := &Panel{processes: processes, settings: settings, manager: manager}
+	p.monitoring, _ = settings.(monitoringStore)
 	p.initProjects(settings)
 	return p
 }
@@ -71,6 +80,22 @@ func (p *Panel) Processes(ctx context.Context) ([]Process, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.monitorMu.Lock()
+	if p.cpuSamples == nil {
+		p.cpuSamples = map[ProcessID]cpuSample{}
+	}
+	now := time.Now()
+	current := make(map[ProcessID]cpuSample, len(snapshot))
+	for i := range snapshot {
+		id := ProcessID{PID: snapshot[i].PID, StartedAt: snapshot[i].StartedAt}
+		sample := cpuSample{total: snapshot[i].CPUTimeSeconds, at: now}
+		if old, ok := p.cpuSamples[id]; ok && now.After(old.at) && sample.total >= old.total {
+			snapshot[i].CPUPercent = (sample.total - old.total) / now.Sub(old.at).Seconds() * 100
+		}
+		current[id] = sample
+	}
+	p.cpuSamples = current
+	p.monitorMu.Unlock()
 	entries := p.manager.Entries()
 	for i := range snapshot {
 		for _, entry := range entries {

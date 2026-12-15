@@ -31,11 +31,44 @@ test('loads the panel and lists a newly started local process', async ({ page })
     ])
 
     serviceURL = url
+    const now = Date.now()
+    const processRecord = { pid: 4321, name: 'vite', parentPid: 1, startedAt: now - 60_000, workingDirectory: '/work/demo', command: 'vite --port 3000', launchSource: 'Terminal', likelyDevelopment: true, project: 'demo', projectAssociation: 'confirmed', workingCopy: '/work/demo', ports: [3000], cpuPercent: 12.5, memoryBytes: 256 * 1024 * 1024 }
+    await page.route('**/api/overview', route => route.fulfill({ json: {
+      at: new Date(now).toISOString(), cpuPercent: 35.2, memoryBytes: 8 * 1024 ** 3, activeProjects: 1, processes: 1, containers: 1, occupiedPorts: 1,
+      projects: [{ id: 'demo', name: 'demo', processes: 1, cpuPercent: 12.5, memoryBytes: 256 * 1024 * 1024 }],
+      unassignedProcesses: [], unassignedContainers: [], processesList: [processRecord], containerList: [], dockerError: '',
+      attention: [{ kind: 'long-runtime', title: 'Long-running process', detail: 'vite has run for at least 24 hours.', suggestion: 'Inspect the process.', pid: 4321, startedAt: processRecord.startedAt }],
+      history: [], samples: [
+        { at: new Date(now - 55 * 60_000).toISOString(), cpuPercent: 18, memoryBytes: 7 * 1024 ** 3, processes: [], containers: [] },
+        { at: new Date(now - 60_000).toISOString(), cpuPercent: 35.2, memoryBytes: 8 * 1024 ** 3, processes: [], containers: [] },
+      ],
+    } }))
+    await page.route('**/api/overview/events', route => route.abort())
+    await page.route('**/api/projects', route => route.fulfill({ json: { projects: [{ id: 'demo', name: 'Demo project', copies: [] }], watches: [], associations: [] } }))
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { (window as Window & { copiedLine?: string }).copiedLine = value } } })
+      window.open = ((url?: string | URL) => { (window as Window & { openedURL?: string }).openedURL = String(url); return null }) as typeof window.open
     })
     await page.goto(url)
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Machine summary' })).toContainText('35.2%')
+    await expect(page.getByRole('heading', { name: 'Needs Attention' })).toBeVisible()
+    await expect(page.getByRole('img', { name: 'CPU usage history chart' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'demo' })).toBeVisible()
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+    const palette = page.getByRole('dialog', { name: 'Command palette' })
+    await expect(palette).toBeVisible()
+    await palette.getByLabel('Find a port, project, or action').fill('3000')
+    await expect(palette.getByRole('button', { name: /Port 3000 · vite/ })).toBeVisible()
+    await palette.getByRole('button', { name: /Port 3000 · vite/ }).click()
+    await expect(page).toHaveURL(/#processes\?pid=4321/)
+    expect(await page.evaluate(() => (window as Window & { openedURL?: string }).openedURL)).toBe('http://localhost:3000')
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+    const projectPalette = page.getByRole('dialog', { name: 'Command palette' })
+    await projectPalette.getByLabel('Find a port, project, or action').fill('Demo project')
+    await projectPalette.getByRole('button', { name: /Demo project/ }).click()
+    await expect(page).toHaveURL(/#projects\?project=demo/)
+    await page.getByRole('link', { name: 'Overview', exact: true }).click()
     await expect(page.getByRole('table', { name: 'Process preview' })).toBeVisible()
     const navigation = page.getByRole('navigation', { name: 'Main navigation' })
     await expect(navigation.getByRole('link')).toHaveText([
@@ -106,6 +139,9 @@ test('loads the panel and lists a newly started local process', async ({ page })
     await expect(page.getByRole('button', { name: /PID .*\(exited\)/ }).first()).toBeVisible({ timeout: 15_000 })
     await expect(page.getByText('fixture started', { exact: true })).toBeVisible()
 
+    await navigation.getByRole('link', { name: 'History' }).click()
+    await expect(page.getByRole('heading', { name: 'Process history' })).toBeVisible()
+    await expect(page.getByText('Last seven days')).toBeVisible()
     await navigation.getByRole('link', { name: 'Settings' }).click()
     await page.getByRole('button', { name: 'Dark' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')

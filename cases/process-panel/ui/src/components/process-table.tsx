@@ -14,11 +14,18 @@ const column = createColumnHelper<Process>()
 const columns = [
   column.accessor('name', { header: 'Process name' }),
   column.accessor('pid', { header: 'PID' }),
+  column.accessor(row => row.cpuPercent ?? 0, { id: 'cpuPercent', header: 'CPU', cell: info => `${info.getValue().toFixed(1)}%` }),
+  column.accessor(row => row.memoryBytes ?? 0, { id: 'memoryBytes', header: 'Memory', cell: info => formatBytes(info.getValue()) }),
   column.accessor('likelyDevelopment', { header: 'Type', cell: info => info.getValue() ? 'Likely development' : 'Other' }),
   column.accessor('launchSource', { header: 'Launch source' }),
   column.accessor('ports', { header: 'Listening ports', cell: info => info.getValue()?.join(', ') || 'None found', enableSorting: false }),
   column.display({ id: 'inspect', header: 'Details', cell: info => <a href={`#processes?pid=${info.row.original.pid}&startedAt=${info.row.original.startedAt}`}>Inspect</a> }),
 ]
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
 
 const sorts = {
   asc: { icon: ArrowUp, direction: 'ascending' },

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
@@ -38,6 +39,26 @@ func Open(path string) (*SQLite, error) {
 		return nil, err
 	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS project_process_groups (pid INTEGER NOT NULL, started_at INTEGER NOT NULL, PRIMARY KEY (pid,started_at))`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS process_history (
+		pid INTEGER NOT NULL, started_at INTEGER NOT NULL, name TEXT NOT NULL, project TEXT NOT NULL,
+		launch_source TEXT NOT NULL, exited_at INTEGER, PRIMARY KEY(pid,started_at))`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS resource_samples (at INTEGER PRIMARY KEY, data TEXT NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS process_history_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER NOT NULL, started_at INTEGER NOT NULL,
+		name TEXT NOT NULL, project TEXT NOT NULL, launch_source TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS process_history_events_at ON process_history_events(at)`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -124,4 +145,116 @@ func (s *SQLite) SaveProjects(ctx context.Context, data []byte) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('projects', ?)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`, string(data))
 	return err
+}
+
+func (s *SQLite) RecordObservation(ctx context.Context, now time.Time, processes []app.Process) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	observed := make(map[app.ProcessID]bool, len(processes))
+	for _, process := range processes {
+		id := app.ProcessID{PID: process.PID, StartedAt: process.StartedAt}
+		observed[id] = true
+		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO process_history(pid,started_at,name,project,launch_source,exited_at) VALUES(?,?,?,?,?,NULL)`, process.PID, process.StartedAt, process.Name, process.Project, process.LaunchSource)
+		if err != nil {
+			return err
+		}
+		inserted, _ := result.RowsAffected()
+		if inserted > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO process_history_events(pid,started_at,name,project,launch_source,kind,at) VALUES(?,?,?,?,?,'started',?)`, process.PID, process.StartedAt, process.Name, process.Project, process.LaunchSource, now.UnixMilli()); err != nil {
+				return err
+			}
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT pid,started_at FROM process_history WHERE exited_at IS NULL`)
+	if err != nil {
+		return err
+	}
+	var stale []app.ProcessID
+	for rows.Next() {
+		var id app.ProcessID
+		if err := rows.Scan(&id.PID, &id.StartedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		if !observed[id] {
+			stale = append(stale, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, id := range stale {
+		if _, err := tx.ExecContext(ctx, `UPDATE process_history SET exited_at=? WHERE pid=? AND started_at=? AND exited_at IS NULL`, now.UnixMilli(), id.PID, id.StartedAt); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO process_history_events(pid,started_at,name,project,launch_source,kind,at) SELECT pid,started_at,name,project,launch_source,'exited',? FROM process_history WHERE pid=? AND started_at=?`, now.UnixMilli(), id.PID, id.StartedAt); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM process_history WHERE exited_at IS NOT NULL AND exited_at < ?`, now.Add(-7*24*time.Hour).UnixMilli()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM process_history_events WHERE at < ?`, now.Add(-7*24*time.Hour).UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLite) SaveResourceSample(ctx context.Context, sample app.ResourceSample) error {
+	data, err := json.Marshal(sample)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO resource_samples(at,data) VALUES(?,?)`, sample.At.UnixMilli(), string(data))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM resource_samples WHERE at < ?`, sample.At.Add(-time.Hour).UnixMilli())
+	return err
+}
+
+func (s *SQLite) History(ctx context.Context, from, to time.Time) ([]app.HistoryEvent, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT pid,started_at,name,project,launch_source,kind,at FROM process_history_events
+		WHERE at BETWEEN ? AND ? ORDER BY at DESC`, from.UnixMilli(), to.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []app.HistoryEvent{}
+	for rows.Next() {
+		var event app.HistoryEvent
+		var at int64
+		if err := rows.Scan(&event.PID, &event.StartedAt, &event.Name, &event.Project, &event.LaunchSource, &event.Kind, &at); err != nil {
+			return nil, err
+		}
+		event.At = time.UnixMilli(at)
+		result = append(result, event)
+	}
+	return result, rows.Err()
+}
+
+func (s *SQLite) ResourceHistory(ctx context.Context, since time.Time) ([]app.ResourceSample, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT data FROM resource_samples WHERE at >= ? ORDER BY at`, since.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []app.ResourceSample{}
+	for rows.Next() {
+		var data string
+		var sample app.ResourceSample
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(data), &sample); err != nil {
+			return nil, err
+		}
+		result = append(result, sample)
+	}
+	return result, rows.Err()
 }

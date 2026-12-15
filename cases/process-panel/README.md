@@ -17,6 +17,18 @@ Windows graceful stops require a process group attached to the service console.
 If a graceful stop is unavailable, the panel offers a confirmed force quit and restart.
 Settings saves the light or dark theme in a local SQLite database.
 
+## Overview and history
+
+Overview shows active projects, visible processes, running containers, occupied ports, CPU use, and used memory.
+It groups process resources by project and lists unassigned processes and containers.
+CPU and memory charts show one hour of samples.
+The service samples resources every minute and updates the Overview through SSE every three seconds.
+The service records observed process starts and exits in SQLite for seven days.
+History stays separate from captured process output and continues while the browser is closed.
+Needs Attention suggests inspection when a development process runs for 24 hours, a confirmed agent process remains after its parent exits, duplicate servers listen, or a container uses at least 1 GiB.
+The panel never stops a process or container from an alert.
+Press Cmd+K on macOS or Ctrl+K on Windows and Linux to find ports, projects, and process actions.
+
 ## Build and run
 
 Install Go 1.26 and Node.js 22.12 or later in the Node.js 22 series.

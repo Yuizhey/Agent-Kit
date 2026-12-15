@@ -488,3 +488,45 @@ tbody tr:hover {
   table-layout: auto;
   min-width: 38rem;
 }
+
+.summary-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:.75rem; margin-bottom:1rem; }
+.summary-card { display:grid; gap:.3rem; padding:.9rem 1rem; }
+.summary-card span,.muted { color:var(--muted); font-size:.85rem; }
+.summary-card strong { font-size:1.45rem; font-variant-numeric:tabular-nums; }
+.overview-projects,.attention-card,.unassigned-card,.history-card { margin-bottom:1rem; overflow:hidden; }
+.overview-projects table,.history-card table { width:100%; border-collapse:collapse; }
+.overview-projects th,.overview-projects td,.history-card th,.history-card td { padding:.65rem .8rem; text-align:left; border-top:1px solid var(--line); }
+.overview-projects th button { font:inherit; font-weight:600; color:inherit; }
+.overview-projects .card-header,.attention-card .card-header,.unassigned-card .card-header,.history-card .card-header { padding:.85rem 1rem; }
+.overview-projects .muted,.attention-card .muted,.unassigned-card .muted { padding:.15rem 1rem .75rem; }
+.overview-charts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; margin-bottom:1rem; }
+.chart-card { min-width:0; overflow:hidden; }
+.chart-card .card-header { padding:.85rem 1rem .25rem; }
+.chart-empty { padding:1rem; }
+.resource-chart { padding:.35rem .7rem .75rem; font-size:.72rem; color:var(--muted); }
+.attention-list { list-style:none; margin:0; padding:0 1rem 1rem; }
+.attention-list li { display:flex; justify-content:space-between; align-items:start; gap:1rem; padding:.8rem 0; border-top:1px solid var(--line); }
+.attention-list p { margin:.3rem 0; }
+.unassigned-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; padding:0 1rem 1rem; }
+.unassigned-columns h3 { font-size:.9rem; margin:.2rem 0 .5rem; }
+.unassigned-columns ul { list-style:none; margin:0; padding:0; }
+.unassigned-columns li { display:flex; justify-content:space-between; gap:.5rem; padding:.45rem 0; border-top:1px solid var(--line); }
+.page-header { flex-wrap:wrap; }
+.palette-trigger { display:flex; align-items:center; gap:.45rem; border:1px solid var(--line); border-radius:.45rem; padding:.4rem .55rem; background:var(--surface); color:var(--muted); }
+.palette-trigger kbd { border:1px solid var(--line); border-radius:.25rem; padding:.1rem .3rem; color:var(--text); font-size:.72rem; }
+.palette-backdrop { position:fixed; z-index:20; inset:0; display:flex; justify-content:center; align-items:flex-start; padding:12vh 1rem 1rem; background:rgba(15,23,42,.48); }
+.command-palette { width:min(38rem,100%); max-height:75vh; display:grid; grid-template-rows:auto minmax(0,1fr) auto; border:1px solid var(--line); border-radius:.8rem; background:var(--surface); box-shadow:0 24px 70px rgba(0,0,0,.24); overflow:hidden; }
+.palette-search { display:flex; align-items:center; gap:.65rem; padding:.8rem 1rem; border-bottom:1px solid var(--line); }
+.palette-search input { flex:1; min-width:0; border:0; outline:0; background:transparent; color:var(--text); font:inherit; }
+.palette-search button { display:flex; padding:.25rem; color:var(--muted); }
+.palette-results { list-style:none; margin:0; padding:.35rem; overflow:auto; }
+.palette-results button { display:flex; width:100%; justify-content:space-between; align-items:center; gap:1rem; padding:.65rem .75rem; border-radius:.45rem; text-align:left; }
+.palette-results button:hover,.palette-results button:focus-visible,.palette-results button[data-active="true"] { background:var(--hover); }
+.palette-results button span:first-child { display:grid; gap:.2rem; }
+.palette-results small,.palette-empty,.command-palette footer { color:var(--muted); }
+.palette-empty { padding:1rem; }
+.command-palette footer { border-top:1px solid var(--line); padding:.55rem .85rem; font-size:.75rem; }
+.history-card { overflow-x:auto; }
+
+@media (max-width:950px) { .summary-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media (max-width:650px) { .summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .overview-charts,.unassigned-columns { grid-template-columns:1fr; } }

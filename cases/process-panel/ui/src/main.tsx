@@ -1,13 +1,14 @@
 import { DockerView } from './components/docker'
+import { OverviewView } from './components/overview'
 import { LogOutput } from './components/log-output'
 import { QueryClient, QueryClientProvider, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity, Boxes, Cable, Clock3, Folder, LayoutDashboard, List,
-  Moon, RefreshCw, Settings2, Sun, Terminal,
+  Moon, RefreshCw, Settings2, Sun, Terminal, Search, X,
 } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
-import { control, openDirectory, readEligibility, readLogs, readManaged, readProcesses, readTheme, saveTheme, themeKey, type Process, type Parameters } from './api'
+import { control, openDirectory, readEligibility, readLogs, readManaged, readProcesses, readTheme, readOverview, readHistory, readProjects, saveTheme, themeKey, type Process, type Parameters, type Overview } from './api'
 import { Button } from './components/button'
 import { ProcessTable } from './components/process-table'
 import { AgentsView } from './components/agents'
@@ -235,6 +236,47 @@ function Ports() {
   </section>
 }
 
+function HistoryView() {
+  const history = useQuery({ queryKey: ['history'], queryFn: ({ signal }) => readHistory(signal) })
+  const events = history.data ?? []
+  return <section className="card history-card" aria-labelledby="process-history">
+    <div className="card-header"><h2 id="process-history">Process history</h2><span>Last seven days</span></div>
+    {history.isError && <p role="alert">Could not load process history.</p>}
+    <table><thead><tr><th>Event</th><th>Process</th><th>PID</th><th>Project</th><th>Launch source</th><th>Time</th></tr></thead>
+      <tbody>{events.map((event, index) => <tr key={`${event.pid}:${event.startedAt}:${event.kind}:${index}`}><td>{event.kind}</td><td>{event.name}</td><td>{event.pid}</td><td>{event.project || 'Unassigned'}</td><td>{event.launchSource}</td><td>{new Date(event.at).toLocaleString()}</td></tr>)}
+        {events.length === 0 && <tr><td colSpan={6} className="table-empty">{history.isPending ? 'Loading history…' : 'No process starts or exits were observed in the last seven days.'}</td></tr>}
+      </tbody>
+    </table>
+  </section>
+}
+
+function CommandPalette({ overview, onClose }: { overview?: Overview, onClose: () => void }) {
+  const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(0)
+  const projects = useQuery({ queryKey: ['projects'], queryFn: readProjects })
+  const term = query.trim().toLowerCase()
+  const items = [
+    ...destinations.map(item => ({ key: `page:${item.id}`, label: item.label, detail: 'Open section', action: () => { location.hash = item.id; onClose() } })),
+    ...(projects.data?.projects ?? []).map(project => ({ key: `project:${project.id}`, label: project.name, detail: 'Open project', action: () => { location.hash = `projects?project=${encodeURIComponent(project.id)}`; onClose() } })),
+    ...(overview?.processesList ?? []).flatMap(process => [
+      { key: `process:${process.pid}:${process.startedAt}`, label: `${process.name} · PID ${process.pid}`, detail: `${process.project || 'Unassigned'} · Inspect process`, action: () => { location.hash = `processes?pid=${process.pid}&startedAt=${process.startedAt}`; onClose() } },
+      ...(process.ports ?? []).map(port => ({ key: `port:${port}:${process.pid}`, label: `Port ${port} · ${process.name}`, detail: 'Open port and inspect listener', action: () => { window.open(`http://localhost:${port}`, '_blank', 'noopener,noreferrer'); location.hash = `processes?pid=${process.pid}&startedAt=${process.startedAt}`; onClose() } })),
+    ]),
+  ].filter(item => !term || `${item.label} ${item.detail}`.toLowerCase().includes(term)).slice(0, 20)
+  return <div className="palette-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="command-palette" role="dialog" aria-modal="true" aria-label="Command palette">
+      <label className="palette-search"><Search size={18} aria-hidden="true" /><span className="sr-only">Find a port, project, or action</span><input autoFocus value={query} onChange={event => { setQuery(event.target.value); setActiveIndex(0) }} placeholder="Find a port, project, or action…" aria-activedescendant={items[activeIndex] ? `palette-${items[activeIndex].key}` : undefined} onKeyDown={event => {
+        if (event.key === 'Escape') onClose()
+        if (event.key === 'ArrowDown' && items.length) { event.preventDefault(); setActiveIndex(index => (index + 1) % items.length) }
+        if (event.key === 'ArrowUp' && items.length) { event.preventDefault(); setActiveIndex(index => (index + items.length - 1) % items.length) }
+        if (event.key === 'Enter' && items[activeIndex]) items[activeIndex].action()
+      }} /><button aria-label="Close command palette" onClick={onClose}><X size={17} /></button></label>
+      <ul className="palette-results">{items.map((item, index) => <li key={item.key}><button id={`palette-${item.key}`} aria-current={index === activeIndex ? 'true' : undefined} data-active={index === activeIndex} onMouseEnter={() => setActiveIndex(index)} onClick={item.action}><span><strong>{item.label}</strong><small>{item.detail}</small></span><span aria-hidden="true">↵</span></button></li>)}{items.length === 0 && <li className="palette-empty">No matching ports, projects, or actions.</li>}</ul>
+      <footer>Navigate with ↑ ↓ · Select with Enter · Close with Esc</footer>
+    </section>
+  </div>
+}
+
 function App() {
   const queryClient = useQueryClient()
   useEffect(() => {
@@ -243,10 +285,29 @@ function App() {
       try { queryClient.setQueryData(['processes'], JSON.parse(event.data)) } catch { /* Ignore malformed events. */ }
     }
     events.addEventListener('processes', update as EventListener)
-    return () => events.close()
+    const overviewEvents = new EventSource('/api/overview/events')
+    overviewEvents.addEventListener('overview', event => {
+      try {
+        const next = JSON.parse((event as MessageEvent).data) as Overview
+        queryClient.setQueryData<Overview>(['overview'], previous => ({ ...next, samples: next.samples?.length ? next.samples : previous?.samples ?? [], history: next.history?.length ? next.history : previous?.history ?? [] }))
+      } catch { /* Ignore malformed events. */ }
+    })
+    return () => { events.close(); overviewEvents.close() }
   }, [queryClient])
   const page = useSyncExternalStore(subscribeToNavigation, currentPage)
   const theme = useQuery(themeQuery)
+  const overview = useQuery({ queryKey: ['overview'], queryFn: ({ signal }) => readOverview(signal), refetchInterval: 60_000 })
+  const [paletteOpen, setPaletteOpen] = useState(false)
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
+      if ((isMac ? event.metaKey : event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setPaletteOpen(true) }
+      if (event.key === 'Escape') setPaletteOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme.data?.theme ?? 'light'
@@ -275,18 +336,21 @@ function App() {
       <main id="main-content" tabIndex={-1}>
         <header className="page-header">
           <h1>{page.label}</h1>
+          <button className="palette-trigger" onClick={() => setPaletteOpen(true)}><Search size={15} /> Find anything <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd></button>
           <GroupStop scope={{ kind: 'all', value: '' }} label="Stop All…" />
           <span className="local-label"><Terminal size={15} aria-hidden="true" /> Local machine</span>
         </header>
-        {page.id === 'overview' || page.id === 'processes'
-          ? <Processes overview={page.id === 'overview'} />
+        {page.id === 'overview' ? <><OverviewView data={overview.data} /><Processes overview /></>
+          : page.id === 'processes' ? <Processes overview={false} />
           : page.id === 'settings' ? <ThemeSettings />
             : page.id === 'ports' ? <Ports />
             : page.id === 'projects' ? <ProjectsView />
             : page.id === 'docker' ? <DockerView />
             : page.id === 'agents' ? <AgentsView />
-            : <p className="notice">This view is planned for a later release.</p>}
+              : page.id === 'history' ? <HistoryView />
+                : <p className="notice">This view is planned for a later release.</p>}
       </main>
+      {paletteOpen && <CommandPalette overview={overview.data} onClose={() => setPaletteOpen(false)} />}
     </div>
   )
 }

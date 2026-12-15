@@ -54,14 +54,16 @@ func run(ctx context.Context, port int, dataDir string) error {
 	if err != nil {
 		return err
 	}
-	panel := app.New(host.Processes{}, db)
+	panel := app.New(&host.Processes{}, db)
 	monitorCtx, cancelMonitor := context.WithCancel(ctx)
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
 		panel.MonitorProjects(monitorCtx)
 	}()
-	defer func() { cancelMonitor(); <-monitorDone }()
+	resourcesDone := make(chan struct{})
+	go func() { defer close(resourcesDone); panel.Monitor(monitorCtx) }()
+	defer func() { cancelMonitor(); <-monitorDone; <-resourcesDone }()
 
 	server := &http.Server{
 		Handler:           web.Handler(panel, ui.Assets()),
