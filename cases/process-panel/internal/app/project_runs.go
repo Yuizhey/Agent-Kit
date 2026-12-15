@@ -470,8 +470,14 @@ func (p *Panel) advanceProjects(now time.Time, inventory *docker.Snapshot) error
 				if c.stopPending() {
 					stopPending = true
 				}
+				previous := c.Status
 				if p.advanceComponent(copy, c, now, stopPending, inventory) {
 					changed = true
+					if (previous == "queued" || previous == "starting" || previous == "blocked") &&
+						c.Error != "" && (c.Status == "failed" || c.Status == "recovering") {
+						message := fmt.Sprintf("%s / %s: %s", p.projects.data.Projects[i].Name, c.Name, c.Error)
+						p.notify(Notification{"project-start-failure", "Project start failed", message})
+					}
 				}
 			}
 		}

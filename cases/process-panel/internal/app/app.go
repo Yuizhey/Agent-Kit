@@ -61,6 +61,7 @@ type Panel struct {
 	monitoring       monitoringStore
 	monitorMu        sync.RWMutex
 	monitorSnapshot  Overview
+	background       background
 	cpuSamples       map[ProcessID]cpuSample
 	cpuValues        map[ProcessID]float64
 	cpuSampleAt      time.Time

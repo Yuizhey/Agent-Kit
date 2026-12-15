@@ -178,3 +178,34 @@ export function pinGroupTarget(key: string, pinned: boolean) {
 }
 
 export function readDocker() { return request<DockerSnapshot>('/api/docker') }
+
+export type NotificationPreferences = {
+  serverExit: boolean
+  projectStartFailure: boolean
+  highMemory: boolean
+  sessionLeftover: boolean
+}
+
+export function readNotifications(signal: AbortSignal) {
+  return request<NotificationPreferences>('/api/settings/notifications', { signal })
+}
+
+export function saveNotifications(preferences: NotificationPreferences) {
+  return request<NotificationPreferences>('/api/settings/notifications', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(preferences),
+  })
+}
+
+export function readStartup(signal: AbortSignal) {
+  return request<{ enabled: boolean }>('/api/settings/startup', { signal })
+}
+
+export function saveStartup(enabled: boolean) {
+  return request<{ enabled: boolean }>('/api/settings/startup', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+}

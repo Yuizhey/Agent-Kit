@@ -258,3 +258,27 @@ func (s *SQLite) ResourceHistory(ctx context.Context, since time.Time) ([]app.Re
 	}
 	return result, rows.Err()
 }
+
+func (s *SQLite) NotificationPreferences(ctx context.Context) (app.NotificationPreferences, error) {
+	var preferences app.NotificationPreferences
+	var data string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = 'notifications'").Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return preferences, nil
+	}
+	if err != nil {
+		return preferences, err
+	}
+	err = json.Unmarshal([]byte(data), &preferences)
+	return preferences, err
+}
+
+func (s *SQLite) SaveNotificationPreferences(ctx context.Context, preferences app.NotificationPreferences) error {
+	data, err := json.Marshal(preferences)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('notifications', ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, string(data))
+	return err
+}
