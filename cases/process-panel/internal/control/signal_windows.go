@@ -40,9 +40,6 @@ func parentOf(pid int32) (int32, error) {
 			return int32(entry.ParentProcessID), nil
 		}
 		if err = windows.Process32Next(snapshot, &entry); err != nil {
-			if err == windows.ERROR_NO_MORE_FILES {
-				return 0, nil
-			}
 			return 0, err
 		}
 	}
