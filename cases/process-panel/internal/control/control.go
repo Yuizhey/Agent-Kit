@@ -107,11 +107,7 @@ func protected(pid int32) bool {
 	}
 	current := int32(os.Getpid())
 	for current > 1 {
-		q, err := process.NewProcess(current)
-		if err != nil {
-			return true
-		}
-		parent, err := q.Ppid()
+		parent, err := parentOf(current)
 		if err != nil {
 			return true
 		}

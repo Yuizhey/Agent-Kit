@@ -3,7 +3,6 @@
 package control
 
 import (
-	"github.com/shirou/gopsutil/v4/process"
 	"os"
 )
 
@@ -13,11 +12,7 @@ func belongsToService(pid int32, roots map[int32]bool) (bool, error) {
 		if roots[current] {
 			return true, nil
 		}
-		p, err := process.NewProcess(current)
-		if err != nil {
-			return false, err
-		}
-		parent, err := p.Ppid()
+		parent, err := parentOf(current)
 		if err != nil {
 			return false, err
 		}
