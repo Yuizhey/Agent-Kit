@@ -37,6 +37,7 @@ type background struct {
 	startup Startup
 	deliver func(context.Context, Notification) error
 	queue   chan Notification
+	memory  map[memoryTarget]bool
 }
 
 // ConfigureBackground installs platform adapters before serving requests or starting monitors.
@@ -127,70 +128,96 @@ func (p *Panel) deliverNotifications(ctx context.Context) {
 	}
 }
 
-type notificationKey struct {
-	kind      string
+type memoryTarget struct {
 	process   ProcessID
 	container string
 }
 
-func snapshotNotifications(snapshot Overview) map[notificationKey]Notification {
-	events := make(map[notificationKey]Notification)
-	for _, item := range snapshot.Attention {
-		switch item.Kind {
-		case "high-container-memory":
-			events[notificationKey{kind: "high-memory", container: item.ContainerID}] = Notification{"high-memory", item.Title, item.Detail}
-		case "session-leftover":
-			id := ProcessID{PID: item.PID, StartedAt: item.StartedAt}
-			events[notificationKey{kind: item.Kind, process: id}] = Notification{item.Kind, item.Title, item.Detail}
-		}
-	}
+func (p *Panel) notifyMemory(snapshot Overview) {
+	active := make(map[memoryTarget]bool)
 	for _, process := range snapshot.ProcessesList {
 		if process.LikelyDevelopment && process.MemoryBytes >= highMemoryBytes {
-			id := ProcessID{PID: process.PID, StartedAt: process.StartedAt}
-			message := fmt.Sprintf("%s (PID %d) uses at least 1 GiB of memory.", process.Name, process.PID)
-			events[notificationKey{kind: "high-memory", process: id}] = Notification{"high-memory", "High process memory", message}
+			key := memoryTarget{process: ProcessID{PID: process.PID, StartedAt: process.StartedAt}}
+			active[key] = true
+			if !p.background.memory[key] {
+				message := fmt.Sprintf("%s (PID %d) uses at least 1 GiB of memory.", process.Name, process.PID)
+				p.notify(Notification{"high-memory", "High process memory", message})
+			}
 		}
 	}
-	return events
+	for _, container := range snapshot.ContainerList {
+		if container.State != "running" {
+			continue
+		}
+		key := memoryTarget{container: container.ID}
+		if container.Usage == nil {
+			active[key] = p.background.memory[key]
+			continue
+		}
+		if container.Usage.MemoryBytes >= highMemoryBytes {
+			active[key] = true
+			if !p.background.memory[key] {
+				message := fmt.Sprintf("%s uses at least 1 GiB of memory.", container.Name)
+				p.notify(Notification{"high-memory", "High container memory", message})
+			}
+		}
+	}
+	if snapshot.DockerError != "" {
+		// Absence of a reading cannot clear a container's previous threshold state.
+		for key, wasHigh := range p.background.memory {
+			if key.container != "" {
+				active[key] = wasHigh
+			}
+		}
+	}
+	p.background.memory = active
+}
+
+func indexProcesses(processes []Process) map[ProcessID]Process {
+	index := make(map[ProcessID]Process, len(processes))
+	for _, process := range processes {
+		index[ProcessID{PID: process.PID, StartedAt: process.StartedAt}] = process
+	}
+	return index
 }
 
 func (p *Panel) notifySnapshot(before, after Overview) {
 	if p.background.queue == nil {
 		return
 	}
-	previous := snapshotNotifications(before)
-	pending := snapshotNotifications(after)
-	current := make(map[ProcessID]Process, len(after.ProcessesList))
-	for _, process := range after.ProcessesList {
-		current[ProcessID{PID: process.PID, StartedAt: process.StartedAt}] = process
-	}
-	for _, process := range before.ProcessesList {
-		id := ProcessID{PID: process.PID, StartedAt: process.StartedAt}
+	p.notifyMemory(after)
+	previous := indexProcesses(before.ProcessesList)
+	current := indexProcesses(after.ProcessesList)
+	for id, process := range previous {
 		child, stillRunning := current[id]
-		parent := ProcessID{PID: process.ParentPID, StartedAt: process.ParentStartedAt}
-		_, parentAlive := current[parent]
-		// Unix reparents surviving children to the system when their previous parent exits.
-		if stillRunning && child.ParentPID <= 1 && parent.PID > 1 && parent.StartedAt > 0 && !parentAlive &&
-			process.Agent != "" && process.Session != "" && process.Agent == child.Agent && process.Session == child.Session {
-			key := notificationKey{kind: "session-leftover", process: id}
-			message := fmt.Sprintf("%s (PID %d) remains after its %s session parent exited.", process.Name, process.PID, process.Agent)
-			pending[key] = Notification{"session-leftover", "Agent session process remains", message}
+		owner := process.AgentProcess
+		_, ownerObserved := previous[owner]
+		_, ownerAlive := current[owner]
+		if stillRunning && ownerObserved && !ownerAlive && process.Session != "" &&
+			process.Agent == child.Agent && process.Session == child.Session {
+			message := fmt.Sprintf("%s (PID %d) remains after its %s agent exited.", process.Name, process.PID, process.Agent)
+			p.notify(Notification{"session-leftover", "Agent session process remains", message})
 		}
-	}
-	for key, event := range pending {
-		if _, active := previous[key]; !active {
-			p.notify(event)
-		}
-	}
-
-	for _, process := range before.ProcessesList {
-		id := ProcessID{PID: process.PID, StartedAt: process.StartedAt}
-		if _, stillRunning := current[id]; !process.LikelyDevelopment || len(process.Ports) == 0 || stillRunning {
-			continue
-		}
-		if _, intentional := p.manager.State(control.Identity(id)); !intentional {
+		if !stillRunning && process.LikelyDevelopment && len(process.Ports) > 0 && !p.deliberateExit(id, previous) {
 			message := fmt.Sprintf("%s (PID %d) exited.", process.Name, process.PID)
 			p.notify(Notification{"server-exit", "Server exited", message})
 		}
 	}
+}
+
+func (p *Panel) deliberateExit(id ProcessID, previous map[ProcessID]Process) bool {
+	for depth := 0; depth < 64; depth++ {
+		process, observed := previous[id]
+		if !observed {
+			break
+		}
+		if _, intentional := p.manager.State(control.Identity(id)); intentional {
+			return true
+		}
+		if process.ParentStartedAt == 0 || process.ParentStartedAt > process.StartedAt || process.ParentPID == process.PID {
+			break
+		}
+		id = ProcessID{PID: process.ParentPID, StartedAt: process.ParentStartedAt}
+	}
+	return false
 }

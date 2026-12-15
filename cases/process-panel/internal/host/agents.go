@@ -35,6 +35,7 @@ func attributeProcesses(ctx context.Context, processes []*process.Process, snaps
 				proc.LaunchSource = "Terminal"
 			}
 			if proc.Agent != "" {
+				proc.AgentProcess = app.ProcessID{PID: parent.PID, StartedAt: parent.StartedAt}
 				break
 			}
 			child = parent

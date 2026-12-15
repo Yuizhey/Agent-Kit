@@ -13,6 +13,7 @@ import (
 type Process struct {
 	Agent              string       `json:"agent,omitempty"`
 	Session            string       `json:"session,omitempty"`
+	AgentProcess       ProcessID    `json:"-"`
 	Memberships        []Membership `json:"memberships,omitempty"`
 	WorkingCopy        string       `json:"workingCopy,omitempty"`
 	ProjectAssociation string       `json:"projectAssociation,omitempty"`

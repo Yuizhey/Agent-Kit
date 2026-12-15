@@ -73,7 +73,11 @@ jobs:
           PACKAGE_BINARY: ${{ steps.package.outputs.binary }}
         shell: bash
         run: |
-          PROCESS_PANEL_PACKAGED_BINARY="$PWD/$PACKAGE_BINARY" go test ./cmd/process-panel -run '^TestPackagedStartup$' -count=1 -v
+          package_root="$PWD"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            package_root="$(pwd -W)"
+          fi
+          PROCESS_PANEL_PACKAGED_BINARY="$package_root/$PACKAGE_BINARY" go test ./cmd/process-panel -run '^TestPackagedStartup$' -count=1 -v
       - name: Upload the tested package
         uses: actions/upload-artifact@v6
         with:

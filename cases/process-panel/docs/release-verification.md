@@ -3,13 +3,13 @@
 The Process Panel workflow builds and extracts the native package on macOS, Windows, and Ubuntu.
 It checks that the executable serves its embedded UI, rejects a non-loopback HTTP host, and leaves non-loopback interfaces free.
 The same check enables and disables the sign-in registration without restarting the computer.
-The HTTP test checks saved preferences across a service restart and verifies event delivery to the notification adapter without a browser.
+HTTP tests check saved preferences across a service restart and verify all four events at the notification adapter without a browser.
 
 The table records local verification for issue #8 on 2026-12-15. Add results for each release package as you verify it.
 
 | Platform | Install and open package | Start after reboot and sign-in | Native notifications with tab closed | Installed coding agents | Docker Desktop |
 | --- | --- | --- | --- | --- | --- |
-| macOS 15.5 arm64 | Extracted package served the UI and recorded history with no browser | LaunchAgent started the package under `launchd`. Reboot and sign-in pending | Desktop display pending | Codex fixture showed its listening port and a confirmed session | Compose readiness and shared database checks passed on Docker Desktop with Compose 2.29.7 |
+| macOS 15.5 arm64 | Extracted package served the UI and recorded history with no browser | LaunchAgent started the package under `launchd`. Reboot and sign-in pending | AppleScript accepted a sample notification. Desktop display pending | Codex fixture showed its listening port and a confirmed session | Compose readiness and shared database checks passed on Docker Desktop with Compose 2.29.7 |
 | Windows | Pending | Pending | Pending | Pending | Pending |
 | Linux | Pending | Pending | Pending | Pending | Pending |
 
