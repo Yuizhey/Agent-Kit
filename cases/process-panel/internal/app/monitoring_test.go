@@ -7,6 +7,13 @@ import (
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/docker"
 )
 
+func TestAttentionReturnsEmptyListWithoutAlerts(t *testing.T) {
+	alerts := attention(time.Now(), nil, nil)
+	if alerts == nil {
+		t.Fatal("expected an empty alert list, got nil")
+	}
+}
+
 func TestAttentionReportsOnlyRunningContainersAtOneGiB(t *testing.T) {
 	containers := []docker.Container{
 		{ID: "high", Name: "database", State: "running", Usage: &docker.Usage{MemoryBytes: 1 << 30}},

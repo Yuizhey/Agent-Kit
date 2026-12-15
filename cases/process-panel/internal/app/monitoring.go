@@ -335,7 +335,7 @@ func runningContainers(snapshot docker.Snapshot) int {
 }
 
 func attention(now time.Time, processes []Process, containers []docker.Container) []Attention {
-	var results []Attention
+	results := []Attention{}
 	type serverKey struct{ name, directory string }
 	byServer := map[serverKey][]Process{}
 	byIdentity := map[ProcessID]bool{}
