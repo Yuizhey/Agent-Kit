@@ -33,6 +33,10 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS panel_launches (pid INTEGER NOT NULL, started_at INTEGER NOT NULL, PRIMARY KEY (pid,started_at))`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &SQLite{db: db}, nil
 }
 
@@ -55,32 +59,45 @@ func (s *SQLite) SaveTheme(ctx context.Context, theme app.Theme) error {
 	return err
 }
 
-func (s *SQLite) SaveProcess(ctx context.Context, id control.Identity, p control.Parameters) error {
+func (s *SQLite) SaveProcess(ctx context.Context, id control.Identity, p control.Parameters, panelLaunched bool) error {
 	data, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO managed_processes (pid,started_at,parameters) VALUES (?,?,?) ON CONFLICT(pid,started_at) DO UPDATE SET parameters=excluded.parameters`, id.PID, id.StartedAt, string(data))
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO managed_processes (pid,started_at,parameters) VALUES (?,?,?) ON CONFLICT(pid,started_at) DO UPDATE SET parameters=excluded.parameters`, id.PID, id.StartedAt, string(data)); err != nil {
+		return err
+	}
+	if panelLaunched {
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO panel_launches (pid,started_at) VALUES (?,?)`, id.PID, id.StartedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
-func (s *SQLite) LoadProcesses(ctx context.Context) (map[control.Identity]control.Parameters, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT pid,started_at,parameters FROM managed_processes`)
+func (s *SQLite) LoadProcesses(ctx context.Context) (map[control.Identity]control.StoredProcess, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT m.pid,m.started_at,m.parameters, CASE WHEN l.pid IS NULL THEN 0 ELSE 1 END FROM managed_processes m LEFT JOIN panel_launches l ON l.pid=m.pid AND l.started_at=m.started_at`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := map[control.Identity]control.Parameters{}
+	result := map[control.Identity]control.StoredProcess{}
 	for rows.Next() {
 		var id control.Identity
 		var data string
-		if err := rows.Scan(&id.PID, &id.StartedAt, &data); err != nil {
+		var panelLaunched bool
+		if err := rows.Scan(&id.PID, &id.StartedAt, &data, &panelLaunched); err != nil {
 			return nil, err
 		}
 		var p control.Parameters
 		if err := json.Unmarshal([]byte(data), &p); err != nil {
 			return nil, err
 		}
-		result[id] = p
+		result[id] = control.StoredProcess{Parameters: p, PanelLaunched: panelLaunched}
 	}
 	return result, rows.Err()
 }

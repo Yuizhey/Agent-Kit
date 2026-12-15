@@ -507,3 +507,86 @@ func TestServiceAndChangedIdentityAreReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedLaunchSurvivesServiceReinitialization(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "process-fixture")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	if output, err := exec.Command("go", "build", "-o", binary, "../../cmd/process-fixture").CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v\n%s", err, output)
+	}
+	path := filepath.Join(t.TempDir(), "settings.sqlite")
+	db, err := settings.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(web.Handler(app.New(host.Processes{}, db), fstest.MapFS{}))
+	data, err := json.Marshal(map[string]any{"parameters": map[string]any{"executable": binary, "args": []string{"worker"}, "directory": filepath.Dir(binary)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := server.Client().Post(server.URL+"/api/control/launch", "application/json", strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var launch struct {
+		Identity struct {
+			PID       int32 `json:"pid"`
+			StartedAt int64 `json:"startedAt"`
+		} `json:"identity"`
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("launch: %s", res.Status)
+	}
+	if err := json.NewDecoder(res.Body).Decode(&launch); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	defer func() {
+		p, err := process.NewProcess(launch.Identity.PID)
+		if err == nil {
+			started, err := p.CreateTime()
+			if err == nil && started == launch.Identity.StartedAt {
+				_ = p.Kill()
+			}
+		}
+	}()
+	server.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = settings.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	server = httptest.NewServer(web.Handler(app.New(host.Processes{}, db), fstest.MapFS{}))
+	defer server.Close()
+	res, err = server.Client().Get(server.URL + "/api/control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var entries []struct {
+		Identity struct {
+			PID       int32 `json:"pid"`
+			StartedAt int64 `json:"startedAt"`
+		} `json:"identity"`
+		Running           bool `json:"running"`
+		GracefulAvailable bool `json:"gracefulAvailable"`
+		OutputAvailable   bool `json:"outputAvailable"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&entries); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Identity.PID == launch.Identity.PID && entry.Identity.StartedAt == launch.Identity.StartedAt {
+			if !entry.Running || !entry.GracefulAvailable || entry.OutputAvailable {
+				t.Fatalf("unexpected restored state: %+v", entry)
+			}
+			return
+		}
+	}
+	t.Fatal("managed launch was not restored")
+}

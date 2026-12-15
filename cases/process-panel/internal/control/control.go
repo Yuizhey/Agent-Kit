@@ -36,9 +36,13 @@ type Entry struct {
 	Running           bool       `json:"running"`
 	GracefulAvailable bool       `json:"gracefulAvailable"`
 }
+type StoredProcess struct {
+	Parameters    Parameters
+	PanelLaunched bool
+}
 type Store interface {
-	SaveProcess(context.Context, Identity, Parameters) error
-	LoadProcesses(context.Context) (map[Identity]Parameters, error)
+	SaveProcess(context.Context, Identity, Parameters, bool) error
+	LoadProcesses(context.Context) (map[Identity]StoredProcess, error)
 }
 type buffer struct {
 	mu   sync.Mutex
@@ -57,9 +61,10 @@ func (b *buffer) Write(p []byte) (int, error) {
 func (b *buffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return string(b.data) }
 
 type record struct {
-	params  Parameters
-	output  *buffer
-	running bool
+	params        Parameters
+	panelLaunched bool
+	output        *buffer
+	running       bool
 }
 type Manager struct {
 	operation sync.Mutex
@@ -74,7 +79,7 @@ func New(store Store) *Manager {
 		if saved, err := store.LoadProcesses(context.Background()); err == nil {
 			for id, p := range saved {
 				if _, err := inspect(id); err == nil {
-					m.items[id] = &record{params: p, running: true}
+					m.items[id] = &record{params: p.Parameters, panelLaunched: p.PanelLaunched, running: true}
 				}
 			}
 		}
@@ -216,9 +221,9 @@ func validate(p Parameters) error {
 	}
 	return nil
 }
-func (m *Manager) save(id Identity, p Parameters) error {
+func (m *Manager) save(id Identity, p Parameters, panelLaunched bool) error {
 	if m.store != nil {
-		return m.store.SaveProcess(context.Background(), id, p)
+		return m.store.SaveProcess(context.Background(), id, p, panelLaunched)
 	}
 	return nil
 }
@@ -228,7 +233,7 @@ func (m *Manager) Entries() []Entry {
 	out := make([]Entry, 0, len(m.items))
 	for id, r := range m.items {
 		_, err := inspect(id)
-		out = append(out, Entry{id, r.params, r.output != nil, r.running && err == nil, runtime.GOOS != "windows" || r.output != nil})
+		out = append(out, Entry{id, r.params, r.output != nil, r.running && err == nil, runtime.GOOS != "windows" || r.panelLaunched})
 	}
 	return out
 }
@@ -241,7 +246,7 @@ func (m *Manager) adopt(id Identity) error {
 	if _, ok := m.items[id]; ok {
 		return nil
 	}
-	if err := m.save(id, Parameters{}); err != nil {
+	if err := m.save(id, Parameters{}, false); err != nil {
 		return err
 	}
 	m.items[id] = &record{running: true}
@@ -260,7 +265,7 @@ func (m *Manager) saveParameters(id Identity, p Parameters) error {
 	if _, err := inspect(id); err != nil {
 		return err
 	}
-	if err := m.save(id, p); err != nil {
+	if err := m.save(id, p, r.panelLaunched); err != nil {
 		return err
 	}
 	r.params = p
@@ -292,13 +297,13 @@ func (m *Manager) launch(p Parameters) (Identity, error) {
 		return Identity{}, ErrIdentity
 	}
 	id := Identity{int32(cmd.Process.Pid), started}
-	if err := m.save(id, p); err != nil {
+	if err := m.save(id, p, true); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return Identity{}, err
 	}
 	m.mu.Lock()
-	m.items[id] = &record{params: p, output: out, running: true}
+	m.items[id] = &record{params: p, panelLaunched: true, output: out, running: true}
 	m.mu.Unlock()
 	go func() {
 		_ = cmd.Wait()
@@ -316,7 +321,7 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	}
 	m.mu.Lock()
 	record, managed := m.items[id]
-	panelLaunched := managed && record.output != nil
+	panelLaunched := managed && record.panelLaunched
 	gracefulAvailable := !managed || runtime.GOOS != "windows" || panelLaunched
 	m.mu.Unlock()
 	service, err := isSystemService(id.PID)
