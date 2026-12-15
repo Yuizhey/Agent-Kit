@@ -59,3 +59,22 @@ GitHub Actions runs the Go tests and browser smoke test on macOS, Windows, and U
 - [First-release specification](https://github.com/Yuizhey/Agent-Kit/issues/1)
 - [Glossary](GLOSSARY.md)
 - [Architecture decisions](docs/adr/)
+
+## Projects
+
+Open **Projects** to save a folder or add a project from a running process.
+Use **Watch parent folder** to discover immediate subfolders with a Git or project manifest.
+Git working copies share a project. Select a working copy before changing its launch commands or running an action.
+
+Review the suggested command and save it before starting a working copy.
+For separate commands, select dependencies by component name.
+Set a **Ready TCP port** to wait for a loopback connection before starting dependent components.
+Without a port, the panel treats a process as ready after it stays up for half a second.
+
+Use a foreground `docker compose up` command for a Compose group.
+The panel gives each working copy a distinct Compose project name.
+Compose reads service dependencies and health checks from the Compose file.
+
+Preview the managed processes before stopping or restarting a working copy.
+If a component fails, open its output and retry it independently.
+Enable **Recover after unexpected exit** for each component that should retry automatically.

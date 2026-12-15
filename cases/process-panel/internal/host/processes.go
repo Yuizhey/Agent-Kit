@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	netinfo "github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
 )
@@ -67,4 +68,20 @@ func (Processes) List(ctx context.Context) ([]app.Process, error) {
 	}
 	slices.SortFunc(snapshot, func(a, b app.Process) int { return int(a.PID) - int(b.PID) })
 	return snapshot, nil
+}
+
+func (Processes) LaunchParameters(ctx context.Context, id control.Identity, directory string) *control.Parameters {
+	proc, err := process.NewProcessWithContext(ctx, id.PID)
+	if err != nil {
+		return nil
+	}
+	args, err := proc.CmdlineSliceWithContext(ctx)
+	if err != nil || len(args) == 0 {
+		return nil
+	}
+	started, err := proc.CreateTimeWithContext(ctx)
+	if err != nil || started != id.StartedAt {
+		return nil
+	}
+	return &control.Parameters{Executable: args[0], Args: args[1:], Directory: directory}
 }

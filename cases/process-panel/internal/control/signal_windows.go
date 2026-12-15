@@ -44,3 +44,14 @@ func parentOf(pid int32) (int32, error) {
 		}
 	}
 }
+
+func prepareProjectCommand(cmd *exec.Cmd) { prepareCommand(cmd) }
+
+func signalProject(p *process.Process, force bool) error {
+	if force {
+		return p.Kill()
+	}
+	return gracefulStop(p)
+}
+
+func projectGroupAlive(_ int32) bool { return false }

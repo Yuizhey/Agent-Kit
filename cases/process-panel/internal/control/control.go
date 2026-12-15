@@ -40,9 +40,10 @@ type Entry struct {
 type StoredProcess struct {
 	Parameters    Parameters
 	PanelLaunched bool
+	ProjectGroup  bool
 }
 type Store interface {
-	SaveProcess(context.Context, Identity, Parameters, bool) error
+	SaveProcess(context.Context, Identity, StoredProcess) error
 	LoadProcesses(context.Context) (map[Identity]StoredProcess, error)
 }
 type buffer struct {
@@ -66,6 +67,8 @@ type record struct {
 	panelLaunched bool
 	output        *buffer
 	running       bool
+	intentional   bool
+	projectGroup  bool
 }
 type Manager struct {
 	operation     sync.Mutex
@@ -85,7 +88,7 @@ func NewWithServiceLookup(store Store, lookup func(int32) (bool, error)) *Manage
 		if saved, err := store.LoadProcesses(context.Background()); err == nil {
 			for id, p := range saved {
 				if _, err := inspect(id); err == nil {
-					m.items[id] = &record{params: p.Parameters, panelLaunched: p.PanelLaunched, running: true}
+					m.items[id] = &record{params: p.Parameters, panelLaunched: p.PanelLaunched, projectGroup: p.ProjectGroup, running: true}
 				}
 			}
 		}
@@ -223,7 +226,7 @@ func (m *Manager) eligible(id Identity) error {
 	}
 	return nil
 }
-func validate(p Parameters) error {
+func ValidateParameters(p Parameters) error {
 	if strings.TrimSpace(p.Executable) == "" || strings.TrimSpace(p.Directory) == "" {
 		return ErrParameters
 	}
@@ -231,14 +234,22 @@ func validate(p Parameters) error {
 	if err != nil || !info.IsDir() {
 		return ErrParameters
 	}
-	if _, err = exec.LookPath(p.Executable); err != nil {
+	if _, err = resolveExecutable(p); err != nil {
 		return ErrParameters
 	}
 	return nil
 }
-func (m *Manager) save(id Identity, p Parameters, panelLaunched bool) error {
+func resolveExecutable(p Parameters) (string, error) {
+	executable := p.Executable
+	if !filepath.IsAbs(executable) && filepath.Base(executable) != executable {
+		executable = filepath.Join(p.Directory, executable)
+	}
+	return exec.LookPath(executable)
+}
+
+func (m *Manager) save(id Identity, p Parameters, panelLaunched, projectGroup bool) error {
 	if m.store != nil {
-		return m.store.SaveProcess(context.Background(), id, p, panelLaunched)
+		return m.store.SaveProcess(context.Background(), id, StoredProcess{Parameters: p, PanelLaunched: panelLaunched, ProjectGroup: projectGroup})
 	}
 	return nil
 }
@@ -261,14 +272,14 @@ func (m *Manager) adopt(id Identity) error {
 	if _, ok := m.items[id]; ok {
 		return nil
 	}
-	if err := m.save(id, Parameters{}, false); err != nil {
+	if err := m.save(id, Parameters{}, false, false); err != nil {
 		return err
 	}
 	m.items[id] = &record{running: true}
 	return nil
 }
 func (m *Manager) saveParameters(id Identity, p Parameters) error {
-	if err := validate(p); err != nil {
+	if err := ValidateParameters(p); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -280,19 +291,28 @@ func (m *Manager) saveParameters(id Identity, p Parameters) error {
 	if _, err := inspect(id); err != nil {
 		return err
 	}
-	if err := m.save(id, p, r.panelLaunched); err != nil {
+	if err := m.save(id, p, r.panelLaunched, r.projectGroup); err != nil {
 		return err
 	}
 	r.params = p
 	return nil
 }
-func (m *Manager) launch(p Parameters) (Identity, error) {
-	if err := validate(p); err != nil {
+func (m *Manager) launch(p Parameters, projectGroup bool) (Identity, error) {
+	if err := ValidateParameters(p); err != nil {
 		return Identity{}, err
 	}
 	out := &buffer{}
-	cmd := exec.Command(p.Executable, p.Args...)
-	prepareCommand(cmd)
+	executable, err := resolveExecutable(p)
+	if err != nil {
+		return Identity{}, err
+	}
+	cmd := exec.Command(executable, p.Args...)
+	if projectGroup {
+		prepareProjectCommand(cmd)
+		cmd.WaitDelay = time.Second
+	} else {
+		prepareCommand(cmd)
+	}
 	cmd.Dir = p.Directory
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -312,13 +332,13 @@ func (m *Manager) launch(p Parameters) (Identity, error) {
 		return Identity{}, ErrIdentity
 	}
 	id := Identity{int32(cmd.Process.Pid), started}
-	if err := m.save(id, p, true); err != nil {
+	if err := m.save(id, p, true, projectGroup); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return Identity{}, err
 	}
 	m.mu.Lock()
-	m.items[id] = &record{params: p, panelLaunched: true, output: out, running: true}
+	m.items[id] = &record{params: p, panelLaunched: true, output: out, running: true, projectGroup: projectGroup}
 	m.mu.Unlock()
 	go func() {
 		_ = cmd.Wait()
@@ -330,7 +350,23 @@ func (m *Manager) launch(p Parameters) (Identity, error) {
 	}()
 	return id, nil
 }
-func (m *Manager) stop(id Identity, force, confirmed bool) error {
+
+// State reports whether a managed identity remains alive and whether it was stopped deliberately.
+func (m *Manager) State(id Identity) (running, intentional bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record := m.items[id]
+	if record == nil {
+		return false, false
+	}
+	if record.running {
+		_, err := inspect(id)
+		running = err == nil
+	}
+	return running, record.intentional
+}
+
+func (m *Manager) stop(id Identity, force, confirmed bool) (stopErr error) {
 	if protected(id) {
 		return fmt.Errorf("%w: protected process or unavailable ancestry", ErrForbidden)
 	}
@@ -358,6 +394,23 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	if err != nil {
 		return err
 	}
+	if managed {
+		m.mu.Lock()
+		wasIntentional := record.intentional
+		record.intentional = true
+		m.mu.Unlock()
+		defer func() {
+			if stopErr == nil {
+				return
+			}
+			m.mu.Lock()
+			record.intentional = wasIntentional
+			m.mu.Unlock()
+		}()
+	}
+	if managed && record.projectGroup && (force || gracefulAvailable) {
+		return signalProject(p, force)
+	}
 	if force {
 		if !managed {
 			return ErrForbidden
@@ -383,7 +436,7 @@ func (m *Manager) restart(id Identity, p Parameters, force bool) (Identity, erro
 		p = r.params
 	}
 	m.mu.Unlock()
-	if err := validate(p); err != nil {
+	if err := ValidateParameters(p); err != nil {
 		return Identity{}, err
 	}
 	if err := m.saveParameters(id, p); err != nil {
@@ -394,8 +447,8 @@ func (m *Manager) restart(id Identity, p Parameters, force bool) (Identity, erro
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := inspect(id); err != nil {
-			return m.launch(p)
+		if _, err := inspect(id); err != nil && !m.ProjectGroupAlive(id) {
+			return m.launch(p, r.projectGroup)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -432,8 +485,22 @@ func (m *Manager) Save(id Identity, p Parameters) error {
 func (m *Manager) Launch(p Parameters) (Identity, error) {
 	m.operation.Lock()
 	defer m.operation.Unlock()
-	return m.launch(p)
+	return m.launch(p, false)
 }
+func (m *Manager) LaunchProject(p Parameters) (Identity, error) {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	return m.launch(p, true)
+}
+
+// ProjectGroupAlive also checks children after a project command exits.
+func (m *Manager) ProjectGroupAlive(id Identity) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record := m.items[id]
+	return record != nil && record.projectGroup && projectGroupAlive(id.PID)
+}
+
 func (m *Manager) Stop(id Identity, force, confirmed bool) error {
 	m.operation.Lock()
 	defer m.operation.Unlock()

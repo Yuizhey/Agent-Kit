@@ -8,16 +8,18 @@ import (
 )
 
 type Process struct {
-	PID               int32    `json:"pid"`
-	Name              string   `json:"name"`
-	ParentPID         int32    `json:"parentPid"`
-	StartedAt         int64    `json:"startedAt"`
-	WorkingDirectory  string   `json:"workingDirectory"`
-	Command           string   `json:"command"`
-	LaunchSource      string   `json:"launchSource"`
-	LikelyDevelopment bool     `json:"likelyDevelopment"`
-	Project           string   `json:"project,omitempty"`
-	Ports             []uint32 `json:"ports"`
+	WorkingCopy        string   `json:"workingCopy,omitempty"`
+	ProjectAssociation string   `json:"projectAssociation,omitempty"`
+	PID                int32    `json:"pid"`
+	Name               string   `json:"name"`
+	ParentPID          int32    `json:"parentPid"`
+	StartedAt          int64    `json:"startedAt"`
+	WorkingDirectory   string   `json:"workingDirectory"`
+	Command            string   `json:"command"`
+	LaunchSource       string   `json:"launchSource"`
+	LikelyDevelopment  bool     `json:"likelyDevelopment"`
+	Project            string   `json:"project,omitempty"`
+	Ports              []uint32 `json:"ports"`
 }
 
 type Theme string
@@ -39,9 +41,11 @@ type ThemeStore interface {
 }
 
 type Panel struct {
-	processes ProcessSource
-	settings  ThemeStore
-	manager   *control.Manager
+	processes        ProcessSource
+	settings         ThemeStore
+	manager          *control.Manager
+	projects         projectRegistry
+	projectLoadError error
 }
 
 func New(processes ProcessSource, settings ThemeStore) *Panel {
@@ -50,7 +54,9 @@ func New(processes ProcessSource, settings ThemeStore) *Panel {
 }
 
 func NewWithControl(processes ProcessSource, settings ThemeStore, manager *control.Manager) *Panel {
-	return &Panel{processes: processes, settings: settings, manager: manager}
+	p := &Panel{processes: processes, settings: settings, manager: manager}
+	p.initProjects(settings)
+	return p
 }
 
 func (p *Panel) Processes(ctx context.Context) ([]Process, error) {
@@ -66,6 +72,7 @@ func (p *Panel) Processes(ctx context.Context) ([]Process, error) {
 			}
 		}
 	}
+	p.applyProjects(snapshot)
 	return snapshot, nil
 }
 
