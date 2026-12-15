@@ -1,0 +1,60 @@
+name: Process Panel
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: cases/process-panel
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cases/process-panel/go.mod
+          cache-dependency-path: cases/process-panel/go.sum
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: cases/process-panel/ui/package-lock.json
+      - name: Build the UI
+        working-directory: cases/process-panel/ui
+        run: |
+          npm ci
+          npm run build
+      - name: Run Go tests
+        run: go test ./...
+      - name: Build the service and process fixture
+        run: go build -o bin/ ./cmd/...
+      - name: Install Chromium and system dependencies
+        if: runner.os == 'Linux'
+        working-directory: cases/process-panel/ui
+        run: npx playwright install chromium --only-shell --with-deps
+      - name: Install Chromium
+        if: runner.os != 'Linux'
+        working-directory: cases/process-panel/ui
+        run: npx playwright install chromium --only-shell
+      - name: Run browser smoke test
+        working-directory: cases/process-panel/ui
+        run: npm test
+      - name: Upload Playwright failure traces
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-${{ matrix.os }}
+          path: cases/process-panel/ui/test-results/
+          if-no-files-found: ignore
