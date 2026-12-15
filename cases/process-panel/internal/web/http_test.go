@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/host"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/settings"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/web"
@@ -382,7 +383,10 @@ func TestDiscoveredProcessRequiresConfirmationAndRestartParameters(t *testing.T)
 		t.Fatal(err)
 	}
 	defer db.Close()
-	server := httptest.NewServer(web.Handler(app.New(host.Processes{}, db), fstest.MapFS{}))
+	server := httptest.NewServer(web.Handler(app.NewWithControl(host.Processes{}, db, control.NewWithServiceLookup(db, func(pid int32) (bool, error) {
+		// Hosted runners may put all test children in their service. Only the test-owned fixture is eligible here.
+		return pid != int32(fixture.Process.Pid), nil
+	})), fstest.MapFS{}))
 	defer server.Close()
 	action := func(name string, confirmed bool) int {
 		t.Helper()
@@ -453,7 +457,10 @@ func TestListenerLookupStopAndPortReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	server := httptest.NewServer(web.Handler(app.New(host.Processes{}, db), fstest.MapFS{}))
+	server := httptest.NewServer(web.Handler(app.NewWithControl(host.Processes{}, db, control.NewWithServiceLookup(db, func(pid int32) (bool, error) {
+		// Hosted runners may put all test children in their service. Only the test-owned fixture is eligible here.
+		return pid != int32(fixture.Process.Pid), nil
+	})), fstest.MapFS{}))
 	defer server.Close()
 	res, err := server.Client().Get(server.URL + "/api/processes")
 	if err != nil {

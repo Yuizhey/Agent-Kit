@@ -45,7 +45,11 @@ type Panel struct {
 
 func New(processes ProcessSource, settings ThemeStore) *Panel {
 	store, _ := settings.(control.Store)
-	return &Panel{processes: processes, settings: settings, manager: control.New(store)}
+	return NewWithControl(processes, settings, control.New(store))
+}
+
+func NewWithControl(processes ProcessSource, settings ThemeStore, manager *control.Manager) *Panel {
+	return &Panel{processes: processes, settings: settings, manager: manager}
 }
 
 func (p *Panel) Processes(ctx context.Context) ([]Process, error) {

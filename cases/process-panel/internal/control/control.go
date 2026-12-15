@@ -68,14 +68,19 @@ type record struct {
 	running       bool
 }
 type Manager struct {
-	operation sync.Mutex
-	mu        sync.Mutex
-	items     map[Identity]*record
-	store     Store
+	operation     sync.Mutex
+	mu            sync.Mutex
+	items         map[Identity]*record
+	store         Store
+	systemService func(int32) (bool, error)
 }
 
 func New(store Store) *Manager {
-	m := &Manager{items: map[Identity]*record{}, store: store}
+	return NewWithServiceLookup(store, isSystemService)
+}
+
+func NewWithServiceLookup(store Store, lookup func(int32) (bool, error)) *Manager {
+	m := &Manager{items: map[Identity]*record{}, store: store, systemService: lookup}
 	if store != nil {
 		if saved, err := store.LoadProcesses(context.Background()); err == nil {
 			for id, p := range saved {
@@ -101,11 +106,21 @@ func inspect(id Identity) (*process.Process, error) {
 	}
 	return p, nil
 }
-func protected(pid int32) bool {
+func protected(id Identity) bool {
+	pid := id.PID
 	if pid == int32(os.Getpid()) || pid <= 1 {
 		return true
 	}
-	current := int32(os.Getpid())
+	ownPID := int32(os.Getpid())
+	// A direct child cannot be an ancestor of the panel.
+	if parent, err := parentOf(pid); err == nil && parent == ownPID {
+		if own, err := process.NewProcess(ownPID); err == nil {
+			if started, err := own.CreateTime(); err == nil && started < id.StartedAt {
+				return false
+			}
+		}
+	}
+	current := ownPID
 	for current > 1 {
 		parent, err := parentOf(current)
 		if err != nil {
@@ -125,15 +140,15 @@ func protected(pid int32) bool {
 	return false
 }
 
-func eligible(id Identity) error {
+func (m *Manager) eligible(id Identity) error {
 	p, err := inspect(id)
 	if err != nil {
 		return err
 	}
-	if protected(id.PID) {
+	if protected(id) {
 		return fmt.Errorf("%w: protected process or unavailable ancestry", ErrForbidden)
 	}
-	system, err := isSystemService(id.PID)
+	system, err := m.systemService(id.PID)
 	if err != nil {
 		return fmt.Errorf("%w: cannot inspect system services", ErrForbidden)
 	}
@@ -238,7 +253,7 @@ func (m *Manager) Entries() []Entry {
 	return out
 }
 func (m *Manager) adopt(id Identity) error {
-	if err := eligible(id); err != nil {
+	if err := m.eligible(id); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -316,7 +331,7 @@ func (m *Manager) launch(p Parameters) (Identity, error) {
 	return id, nil
 }
 func (m *Manager) stop(id Identity, force, confirmed bool) error {
-	if protected(id.PID) {
+	if protected(id) {
 		return fmt.Errorf("%w: protected process or unavailable ancestry", ErrForbidden)
 	}
 	m.mu.Lock()
@@ -324,7 +339,7 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	panelLaunched := managed && record.panelLaunched
 	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
 	m.mu.Unlock()
-	service, err := isSystemService(id.PID)
+	service, err := m.systemService(id.PID)
 	if err != nil {
 		return fmt.Errorf("%w: cannot inspect system services", ErrForbidden)
 	}
@@ -335,7 +350,7 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 		if !confirmed {
 			return ErrForbidden
 		}
-		if err := eligible(id); err != nil {
+		if err := m.eligible(id); err != nil {
 			return err
 		}
 	}
@@ -401,7 +416,7 @@ func (m *Manager) Logs(id Identity) (string, bool) {
 }
 
 // Eligible reports whether an individually confirmed stop can target this process.
-func (m *Manager) Eligible(id Identity) bool { return eligible(id) == nil }
+func (m *Manager) Eligible(id Identity) bool { return m.eligible(id) == nil }
 
 // Serialize actions so concurrent requests cannot restart or stop the same process twice.
 func (m *Manager) Adopt(id Identity) error {
