@@ -300,6 +300,24 @@ func TestManagedProcessRestartAndOutput(t *testing.T) {
 	if !found {
 		t.Fatal("startup output missing")
 	}
+	if runtime.GOOS != "windows" {
+		notExecutable := filepath.Join(t.TempDir(), "not-executable")
+		if err := os.WriteFile(notExecutable, []byte("not executable"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		invalid := map[string]any{"executable": notExecutable, "directory": filepath.Dir(binary)}
+		if status, _ := action("restart", map[string]any{"identity": first.Identity, "parameters": invalid}); status == http.StatusOK {
+			t.Fatal("restart accepted non-executable file")
+		}
+		p, err := process.NewProcess(int32(first.Identity.PID))
+		if err != nil {
+			t.Fatal("invalid restart stopped original")
+		}
+		started, err := p.CreateTime()
+		if err != nil || started != first.Identity.StartedAt {
+			t.Fatal("original changed after invalid restart")
+		}
+	}
 	status, replacement := action("restart", map[string]any{"identity": first.Identity})
 	if status != http.StatusOK || replacement.Identity.PID == first.Identity.PID {
 		t.Fatalf("restart status %d, replacement %+v", status, replacement.Identity)

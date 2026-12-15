@@ -30,10 +30,11 @@ type Parameters struct {
 	Directory  string   `json:"directory"`
 }
 type Entry struct {
-	Identity        Identity   `json:"identity"`
-	Parameters      Parameters `json:"parameters"`
-	OutputAvailable bool       `json:"outputAvailable"`
-	Running         bool       `json:"running"`
+	Identity          Identity   `json:"identity"`
+	Parameters        Parameters `json:"parameters"`
+	OutputAvailable   bool       `json:"outputAvailable"`
+	Running           bool       `json:"running"`
+	GracefulAvailable bool       `json:"gracefulAvailable"`
 }
 type Store interface {
 	SaveProcess(context.Context, Identity, Parameters) error
@@ -130,6 +131,10 @@ func eligible(id Identity) error {
 	if protected(id.PID) {
 		return ErrForbidden
 	}
+	system, err := isSystemService(id.PID)
+	if err != nil || system {
+		return ErrForbidden
+	}
 	owner, err := p.Username()
 	if err != nil || owner == "" {
 		return ErrForbidden
@@ -160,8 +165,16 @@ func eligible(id Identity) error {
 	if systemRoot := os.Getenv("SystemRoot"); systemRoot != "" && strings.HasPrefix(path, strings.ToLower(filepath.ToSlash(systemRoot))+"/") {
 		return ErrForbidden
 	}
-	if home, e := os.UserHomeDir(); e == nil && strings.HasPrefix(path, strings.ToLower(filepath.ToSlash(home))+"/library/") {
+	if strings.Contains(path, ".app/") {
 		return ErrForbidden
+	}
+	if home, e := os.UserHomeDir(); e == nil {
+		homePath := strings.ToLower(filepath.ToSlash(home))
+		for _, suffix := range []string{"/library/", "/applications/", "/appdata/local/microsoft/", "/appdata/roaming/microsoft/"} {
+			if strings.HasPrefix(path, homePath+suffix) {
+				return ErrForbidden
+			}
+		}
 	}
 	name, err := p.Name()
 	if err != nil {
@@ -169,15 +182,21 @@ func eligible(id Identity) error {
 	}
 	name = strings.ToLower(strings.TrimSuffix(filepath.Base(name), ".exe"))
 	allowed := name == "node" || name == "ruby" || name == "java" || name == "go" || name == "cargo" || strings.HasPrefix(name, "python") || strings.HasPrefix(name, "process-fixture") || strings.HasPrefix(name, "worker")
-	// Locally built programs may have any name. System directories remain read-only.
-	for _, root := range []string{os.TempDir(), me.HomeDir} {
-		if resolved, e := filepath.EvalSymlinks(root); e == nil {
-			root = resolved
-		}
-		prefix := strings.ToLower(filepath.ToSlash(root)) + "/"
+	// A user-built executable can have any name. Executables in OS directories
+	// must match a supported development runtime.
+	systemBinary := false
+	for _, prefix := range []string{"/usr/bin/", "/bin/", "/usr/lib/", "/applications/"} {
 		if strings.HasPrefix(path, prefix) {
-			allowed = true
+			systemBinary = true
 		}
+	}
+	for _, key := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
+		if root := os.Getenv(key); root != "" && strings.HasPrefix(path, strings.ToLower(filepath.ToSlash(root))+"/") {
+			systemBinary = true
+		}
+	}
+	if !systemBinary {
+		allowed = true
 	}
 	if !allowed {
 		return ErrForbidden
@@ -192,12 +211,7 @@ func validate(p Parameters) error {
 	if err != nil || !info.IsDir() {
 		return ErrParameters
 	}
-	if filepath.IsAbs(p.Executable) {
-		info, err = os.Stat(p.Executable)
-		if err != nil || info.IsDir() {
-			return ErrParameters
-		}
-	} else if _, err = exec.LookPath(p.Executable); err != nil {
+	if _, err = exec.LookPath(p.Executable); err != nil {
 		return ErrParameters
 	}
 	return nil
@@ -214,7 +228,7 @@ func (m *Manager) Entries() []Entry {
 	out := make([]Entry, 0, len(m.items))
 	for id, r := range m.items {
 		_, err := inspect(id)
-		out = append(out, Entry{id, r.params, r.output != nil, r.running && err == nil})
+		out = append(out, Entry{id, r.params, r.output != nil, r.running && err == nil, runtime.GOOS != "windows" || r.output != nil})
 	}
 	return out
 }
@@ -300,8 +314,13 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	if protected(id.PID) {
 		return ErrForbidden
 	}
+	service, err := isSystemService(id.PID)
+	if err != nil || service {
+		return ErrForbidden
+	}
 	m.mu.Lock()
-	_, managed := m.items[id]
+	record, managed := m.items[id]
+	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
 	m.mu.Unlock()
 	if !managed {
 		if !confirmed {
@@ -323,6 +342,9 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	}
 	if !managed {
 		return p.Terminate()
+	}
+	if !gracefulAvailable {
+		return errors.New("graceful stop is unavailable for this process on Windows")
 	}
 	return gracefulStop(p)
 }

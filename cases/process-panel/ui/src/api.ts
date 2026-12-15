@@ -40,7 +40,7 @@ export function saveTheme(theme: Theme) {
 
 export type Identity = { pid: number, startedAt: number }
 export type Parameters = { executable: string, args: string[], directory: string }
-export type Managed = { identity: Identity, parameters: Parameters, outputAvailable: boolean, running: boolean }
+export type Managed = { identity: Identity, parameters: Parameters, outputAvailable: boolean, running: boolean, gracefulAvailable: boolean }
 export function readManaged() { return request<Managed[]>('/api/control') }
 export function control(action: string, identity?: Identity, parameters?: Parameters, confirmed = false) {
   return request<{ identity: Identity }>(`/api/control/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identity, parameters, confirmed }) })

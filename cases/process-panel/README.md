@@ -6,7 +6,7 @@ Open Ports to find a listener and inspect its process.
 
 The service identifies a process by PID and start time.
 A discovered process needs confirmation before an individual stop.
-The service allows control only for supported development processes owned by the current user.
+The service allows control only for user-owned processes outside protected system and application locations.
 The service protects its own process and ancestors.
 A process becomes managed only after the panel launches it or the user selects Manage process.
 Enter an executable, working directory, and optional arguments before restarting a process.
