@@ -175,3 +175,125 @@ test('saves Git working copies under one project and switches launch settings', 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('shows Docker availability and controls containers, Compose groups, and logs', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'process-docker-'))
+  const missingSocket = process.platform === 'win32'
+    ? 'npipe:////./pipe/process-panel-browser-test-missing'
+    : `unix://${join(root, 'missing.sock')}`
+  const panel = spawn(join(binDir, 'process-panel' + suffix), ['-port', '0', '-data-dir', root], {
+    env: { ...process.env, DOCKER_CONTEXT: '', DOCKER_HOST: missingSocket },
+  })
+  const closed = new Promise(resolve => panel.once('close', resolve))
+  const output = createInterface({ input: panel.stdout })
+  try {
+    const [line] = await once(output, 'line', { signal: AbortSignal.timeout(10_000) })
+    const url = String(line).split('listening at ')[1]
+    await page.goto(url + '/#docker')
+    await expect(page.getByRole('status').filter({ hasText: 'Docker unavailable.' })).toBeVisible()
+    await page.getByRole('link', { name: 'Processes', exact: true }).click()
+    await expect(page.getByRole('table', { name: 'All Processes' })).toBeVisible()
+
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (value: string) => { document.body.dataset.copiedLine = value } },
+      })
+    })
+    const id = 'a'.repeat(64)
+    const container = {
+      id, name: 'test-web', image: 'python:3.13-slim', state: 'exited', status: 'Exited (0)',
+      group: 'test', ports: [], actions: ['start'],
+    }
+    const group = {
+      name: 'test', directory: root, files: [join(root, 'compose.yaml')],
+      services: ['web'], revision: 'test-revision',
+    }
+    await page.addInitScript(({ container, group }) => {
+      const NativeEventSource = window.EventSource
+      window.EventSource = class extends EventTarget {
+        constructor(path: string) {
+          super()
+          const emit = (event: string, value: unknown) =>
+            this.dispatchEvent(new MessageEvent(event, { data: JSON.stringify(value) }))
+          if (path === '/api/docker/events') {
+            queueMicrotask(() => emit('docker', { containers: [container], groups: [group], composeError: 'Docker Compose unavailable' }))
+            window.addEventListener('compose-available', () => emit('docker', { containers: [container], groups: [group] }), { once: true })
+          } else if (path === `/api/docker/containers/${container.id}/logs`) {
+            queueMicrotask(() => {
+              emit('ready', {})
+              emit('line', { text: 'ready for requests', stderr: false })
+              emit('line', { text: 'fixture diagnostic', stderr: true })
+            })
+            window.addEventListener('docker-log-lines', event => {
+              for (const text of (event as CustomEvent<string[]>).detail) emit('line', { text, stderr: true })
+            })
+          } else {
+            return new NativeEventSource(path)
+          }
+        }
+        close() {}
+      } as typeof EventSource
+    }, { container, group })
+    const requests: { path: string, data: unknown }[] = []
+    await page.route('**/api/docker/**', async route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      requests.push({ path: new URL(route.request().url()).pathname, data: route.request().postDataJSON() })
+      await route.fulfill({ json: {} })
+    })
+
+    await page.goto(url + '/#docker')
+    await page.reload()
+    const containers = page.getByRole('table', { name: 'Containers' })
+    const groups = page.getByRole('table', { name: 'Docker Compose groups' })
+    await expect(groups.getByRole('button', { name: 'Restart…' })).toBeDisabled()
+    await page.evaluate(() => window.dispatchEvent(new Event('compose-available')))
+    const start = containers.getByRole('button', { name: 'Start…' })
+    await expect(start).toBeEnabled()
+    page.once('dialog', dialog => dialog.dismiss())
+    await start.click()
+    expect(requests).toHaveLength(0)
+    page.once('dialog', dialog => dialog.accept())
+    await start.click()
+    await expect(page.getByRole('status').filter({ hasText: 'Start completed for test-web.' })).toBeVisible()
+    expect(requests[0]).toEqual({ path: `/api/docker/containers/${id}/start`, data: { confirmed: true } })
+    const restart = groups.getByRole('button', { name: 'Restart…' })
+    await expect(restart).toBeEnabled()
+    const dialogPromise = page.waitForEvent('dialog')
+    const click = restart.click()
+    const dialog = await dialogPromise
+    expect(dialog.message()).toContain(group.files[0])
+    await dialog.accept()
+    await click
+    await expect.poll(() => requests[1]).toEqual({
+      path: '/api/docker/groups/test/restart', data: { confirmed: true, revision: group.revision },
+    })
+
+    await containers.getByRole('button', { name: 'Logs' }).click()
+    await expect(page.getByText('ready for requests', { exact: true })).toBeVisible()
+    await page.getByLabel('Search output').fill('diagnostic')
+    await expect(page.getByText('ready for requests', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('fixture diagnostic', { exact: true })).toBeVisible()
+    await page.getByLabel('Search output').clear()
+    await page.getByLabel('Errors only').check()
+    await expect(page.getByText('ready for requests', { exact: true })).toHaveCount(0)
+    await page.getByLabel('Pause scrolling').check()
+    await page.getByRole('button', { name: 'Copy line' }).click()
+    await expect(page.locator('body')).toHaveAttribute('data-copied-line', 'fixture diagnostic')
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('docker-log-lines', {
+      detail: Array.from({ length: 30 }, (_, index) => `Diagnostic ${index}`),
+    })))
+    await expect(page.getByText('Diagnostic 29', { exact: true })).toBeVisible()
+    const outputRegion = page.getByRole('region', { name: 'Log output' })
+    expect(await outputRegion.evaluate(node => node.scrollTop)).toBe(0)
+    await page.getByLabel('Pause scrolling').uncheck()
+    await expect.poll(() => outputRegion.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2)
+    await page.getByRole('button', { name: 'Close logs' }).click()
+    await expect(page.getByRole('heading', { name: 'Logs for test-web' })).toHaveCount(0)
+  } finally {
+    output.close()
+    panel.kill()
+    await closed
+    await rm(root, { recursive: true, force: true })
+  }
+})

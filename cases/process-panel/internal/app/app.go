@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/docker"
 )
 
 type Process struct {
@@ -46,6 +47,7 @@ type Panel struct {
 	manager          *control.Manager
 	projects         projectRegistry
 	projectLoadError error
+	docker           docker.Service
 }
 
 func New(processes ProcessSource, settings ThemeStore) *Panel {
@@ -88,3 +90,5 @@ func (p *Panel) SaveTheme(ctx context.Context, theme Theme) error {
 }
 
 func (p *Panel) Control() *control.Manager { return p.manager }
+
+func (p *Panel) Docker() *docker.Service { return &p.docker }

@@ -27,6 +27,7 @@ type themeSetting struct {
 func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 	api := http.NewServeMux()
 	projectRoutes(api, panel)
+	dockerRoutes(api, panel.Docker())
 	api.HandleFunc("GET /api/processes", func(w http.ResponseWriter, r *http.Request) {
 		processes, err := panel.Processes(r.Context())
 		if err != nil {
@@ -36,12 +37,10 @@ func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 		writeJSON(w, processes)
 	})
 	api.HandleFunc("GET /api/processes/events", func(w http.ResponseWriter, r *http.Request) {
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "Streaming unavailable", http.StatusInternalServerError)
+		stream := openEvents(w)
+		if stream == nil {
 			return
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
@@ -50,14 +49,9 @@ func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 			if err != nil {
 				return
 			}
-			data, err := json.Marshal(processes)
-			if err != nil {
+			if err := stream.send("processes", processes); err != nil {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "event: processes\ndata: %s\n\n", data); err != nil {
-				return
-			}
-			flusher.Flush()
 			select {
 			case <-r.Context().Done():
 				return
@@ -106,24 +100,21 @@ func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 			http.Error(w, "Invalid identity", 400)
 			return
 		}
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "Streaming unavailable", 500)
+		stream := openEvents(w)
+		if stream == nil {
 			return
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
 			output, available := panel.Control().Logs(id)
-			data, _ := json.Marshal(struct {
+			event := struct {
 				Output    string `json:"output"`
 				Available bool   `json:"available"`
-			}{output, available})
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+			}{output, available}
+			if err := stream.send("", event); err != nil {
 				return
 			}
-			flusher.Flush()
 			select {
 			case <-r.Context().Done():
 				return

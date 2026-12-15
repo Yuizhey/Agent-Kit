@@ -85,3 +85,47 @@ export function changeProjects(path: string, payload: object, method = 'POST') {
     body: JSON.stringify(payload),
   })
 }
+
+export type DockerAction = 'start' | 'stop' | 'restart'
+
+export type DockerContainer = {
+  id: string
+  name: string
+  image: string
+  state: string
+  status: string
+  group?: string
+  ports: string[]
+  actions: DockerAction[]
+  usage?: { cpuPercent?: number, memoryBytes: number }
+}
+
+export type ComposeGroup = {
+  name: string
+  directory: string
+  files: string[]
+  services: string[]
+  revision: string
+  error?: string
+}
+
+export type DockerSnapshot = {
+  containers: DockerContainer[]
+  groups: ComposeGroup[]
+  dockerError?: string
+  composeError?: string
+}
+
+export type DockerActionTarget =
+  | { kind: 'containers', id: string }
+  | { kind: 'groups', name: string, revision: string }
+
+export function dockerAction(target: DockerActionTarget, action: DockerAction) {
+  const name = target.kind === 'groups' ? target.name : target.id
+  const revision = target.kind === 'groups' ? target.revision : undefined
+  return request<Record<string, never>>(`/api/docker/${target.kind}/${encodeURIComponent(name)}/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmed: true, revision }),
+  })
+}
