@@ -17,7 +17,7 @@ func isSystemService(pid int32) (bool, error) {
 	scan := bufio.NewScanner(bytes.NewReader(output))
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
-		if len(fields) < 3 {
+		if len(fields) < 3 || strings.HasPrefix(fields[2], "application.") {
 			continue
 		}
 		value, err := strconv.ParseInt(fields[0], 10, 32)

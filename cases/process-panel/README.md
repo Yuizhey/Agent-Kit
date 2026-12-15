@@ -14,7 +14,7 @@ Enter one argument per line.
 The service stores launch parameters locally and captures output from panel launches.
 Output from processes started elsewhere is unavailable.
 Windows graceful stops require a process group attached to the service console.
-If a graceful stop is unavailable, the panel reports an error and offers force quit for managed processes.
+If a graceful stop is unavailable, the panel offers a confirmed force quit and restart.
 Settings saves the light or dark theme in a local SQLite database.
 
 ## Build and run

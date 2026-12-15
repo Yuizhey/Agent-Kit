@@ -32,6 +32,7 @@ type Parameters struct {
 type Entry struct {
 	Identity          Identity   `json:"identity"`
 	Parameters        Parameters `json:"parameters"`
+	PanelLaunched     bool       `json:"panelLaunched"`
 	OutputAvailable   bool       `json:"outputAvailable"`
 	Running           bool       `json:"running"`
 	GracefulAvailable bool       `json:"gracefulAvailable"`
@@ -233,7 +234,7 @@ func (m *Manager) Entries() []Entry {
 	out := make([]Entry, 0, len(m.items))
 	for id, r := range m.items {
 		_, err := inspect(id)
-		out = append(out, Entry{id, r.params, r.output != nil, r.running && err == nil, runtime.GOOS != "windows" || r.panelLaunched})
+		out = append(out, Entry{id, r.params, r.panelLaunched, r.output != nil, r.running && err == nil, runtime.GOOS != "windows" || r.output != nil})
 	}
 	return out
 }
@@ -322,7 +323,7 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	m.mu.Lock()
 	record, managed := m.items[id]
 	panelLaunched := managed && record.panelLaunched
-	gracefulAvailable := !managed || runtime.GOOS != "windows" || panelLaunched
+	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
 	m.mu.Unlock()
 	service, err := isSystemService(id.PID)
 	if err != nil || (service && !(panelLaunched && samePanelService(id.PID))) {
@@ -354,7 +355,7 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	}
 	return gracefulStop(p)
 }
-func (m *Manager) restart(id Identity, p Parameters) (Identity, error) {
+func (m *Manager) restart(id Identity, p Parameters, force bool) (Identity, error) {
 	m.mu.Lock()
 	r, ok := m.items[id]
 	if !ok {
@@ -371,7 +372,7 @@ func (m *Manager) restart(id Identity, p Parameters) (Identity, error) {
 	if err := m.saveParameters(id, p); err != nil {
 		return Identity{}, err
 	}
-	if err := m.stop(id, false, false); err != nil {
+	if err := m.stop(id, force, false); err != nil {
 		return Identity{}, err
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -424,5 +425,10 @@ func (m *Manager) Stop(id Identity, force, confirmed bool) error {
 func (m *Manager) Restart(id Identity, p Parameters) (Identity, error) {
 	m.operation.Lock()
 	defer m.operation.Unlock()
-	return m.restart(id, p)
+	return m.restart(id, p, false)
+}
+func (m *Manager) ForceRestart(id Identity, p Parameters) (Identity, error) {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	return m.restart(id, p, true)
 }

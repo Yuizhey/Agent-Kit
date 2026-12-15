@@ -56,7 +56,7 @@ func (p *Panel) Processes(ctx context.Context) ([]Process, error) {
 	entries := p.manager.Entries()
 	for i := range snapshot {
 		for _, entry := range entries {
-			if snapshot[i].PID == entry.Identity.PID && snapshot[i].StartedAt == entry.Identity.StartedAt && entry.Running && entry.OutputAvailable {
+			if snapshot[i].PID == entry.Identity.PID && snapshot[i].StartedAt == entry.Identity.StartedAt && entry.Running && entry.PanelLaunched {
 				snapshot[i].LaunchSource = "Panel"
 			}
 		}

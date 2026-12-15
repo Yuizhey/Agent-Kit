@@ -323,6 +323,14 @@ func TestManagedProcessRestartAndOutput(t *testing.T) {
 		t.Fatalf("restart status %d, replacement %+v", status, replacement.Identity)
 	}
 	owned = append(owned, replacement.Identity)
+	if status, _ := action("force-restart", map[string]any{"identity": replacement.Identity}); status == http.StatusOK {
+		t.Fatal("force restart succeeded without confirmation")
+	}
+	status, forced := action("force-restart", map[string]any{"identity": replacement.Identity, "confirmed": true})
+	if status != http.StatusOK || forced.Identity.PID == replacement.Identity.PID {
+		t.Fatalf("force restart status %d", status)
+	}
+	owned = append(owned, forced.Identity)
 	p, err := process.NewProcess(int32(second.Identity.PID))
 	if err != nil {
 		t.Fatalf("unrelated process stopped: %v", err)
@@ -582,7 +590,7 @@ func TestManagedLaunchSurvivesServiceReinitialization(t *testing.T) {
 	}
 	for _, entry := range entries {
 		if entry.Identity.PID == launch.Identity.PID && entry.Identity.StartedAt == launch.Identity.StartedAt {
-			if !entry.Running || !entry.GracefulAvailable || entry.OutputAvailable {
+			if !entry.Running || entry.GracefulAvailable != (runtime.GOOS != "windows") || entry.OutputAvailable {
 				t.Fatalf("unexpected restored state: %+v", entry)
 			}
 			return

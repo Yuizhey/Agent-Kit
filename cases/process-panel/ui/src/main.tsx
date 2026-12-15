@@ -133,7 +133,7 @@ function ProcessControls({ processes }: { processes: Process[] }) {
   }, [])
   const live = processes.find(p => p.pid === selected && (!selectedStart || p.startedAt === selectedStart))
   const entry = managed.data?.find(item => item.identity.pid === selected && item.identity.startedAt === (selectedStart ?? live?.startedAt))
-  const process: Process | undefined = live ?? (entry ? { pid: entry.identity.pid, startedAt: entry.identity.startedAt, name: 'Managed process', parentPid: 0, workingDirectory: entry.parameters.directory, command: [entry.parameters.executable, ...(entry.parameters.args ?? [])].join(' '), launchSource: entry.outputAvailable ? 'Panel' : 'Unknown', likelyDevelopment: true, ports: [] } : undefined)
+  const process: Process | undefined = live ?? (entry ? { pid: entry.identity.pid, startedAt: entry.identity.startedAt, name: 'Managed process', parentPid: 0, workingDirectory: entry.parameters.directory, command: [entry.parameters.executable, ...(entry.parameters.args ?? [])].join(' '), launchSource: entry.panelLaunched ? 'Panel' : 'Unknown', likelyDevelopment: true, ports: [] } : undefined)
   const identity = process && { pid: process.pid, startedAt: process.startedAt }
   useEffect(() => {
     if (!entry) return
@@ -154,7 +154,7 @@ function ProcessControls({ processes }: { processes: Process[] }) {
   const act = async (action: string, confirmed = false) => {
     try {
       const result = await control(action, identity, parameters(), confirmed)
-      setMessage(action === 'restart' || action === 'launch' ? `Started PID ${result.identity.pid}` : `${action} completed`)
+      setMessage(action === 'restart' || action === 'force-restart' || action === 'launch' ? `Started PID ${result.identity.pid}` : `${action} completed`)
       if (result.identity.pid) { setSelected(result.identity.pid); setSelectedStart(result.identity.startedAt) }
       await managed.refetch()
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Action failed') }
@@ -172,7 +172,7 @@ function ProcessControls({ processes }: { processes: Process[] }) {
       {identity && process.workingDirectory && <Button onClick={() => void openDirectory(identity).catch(() => setMessage('Could not open working directory'))}>Open working directory</Button>}
       {process.command && <Button onClick={() => void navigator.clipboard.writeText(process.command)}>Copy command</Button>}
       {entry && (!entry.parameters.executable || !entry.parameters.directory) && <p>Executable and working directory are required before restart.</p>}
-      {entry && !entry.running ? <p>This process has exited.</p> : entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button>{entry.gracefulAvailable ? <><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('restart')}>Restart</Button></> : <p>Graceful stop and restart are unavailable for this process on Windows.</p>}<Button onClick={() => void act('force')}>Force quit</Button></> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
+      {entry && !entry.running ? <p>This process has exited.</p> : entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button>{entry.gracefulAvailable ? <><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('restart')}>Restart</Button></> : <><p>Graceful stop is unavailable for this process on Windows.</p><Button onClick={() => { if (window.confirm('Force quit this process and restart it?')) void act('force-restart', true) }}>Force quit and restart…</Button></>}<Button onClick={() => void act('force')}>Force quit</Button></> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
       <h4>Output</h4>
       {!entry?.outputAvailable ? <p>Output unavailable.</p> : <><label>Search output <input value={search} onChange={event => setSearch(event.target.value)} /></label><label><input type="checkbox" checked={errorsOnly} onChange={event => setErrorsOnly(event.target.checked)} /> Errors only</label><label><input type="checkbox" checked={pauseScroll} onChange={event => setPauseScroll(event.target.checked)} /> Pause scrolling</label><div style={{maxHeight: 240, overflow: 'auto'}} ref={node => { if (node && !pauseScroll) node.scrollTop = node.scrollHeight }}>{lines.map((line, index) => <div key={index}><code>{line}</code> <button type="button" onClick={() => void navigator.clipboard.writeText(line)}>Copy line</button></div>)}</div></>}
     </div>}

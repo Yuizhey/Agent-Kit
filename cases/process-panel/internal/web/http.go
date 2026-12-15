@@ -206,6 +206,12 @@ func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 			err = panel.Control().Stop(request.Identity, true, false)
 		case "restart":
 			id, err = panel.Control().Restart(request.Identity, request.Parameters)
+		case "force-restart":
+			if !request.Confirmed {
+				err = control.ErrForbidden
+			} else {
+				id, err = panel.Control().ForceRestart(request.Identity, request.Parameters)
+			}
 		default:
 			http.NotFound(w, r)
 			return
