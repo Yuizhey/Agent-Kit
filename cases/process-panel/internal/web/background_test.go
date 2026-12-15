@@ -117,11 +117,37 @@ func TestBackgroundPreferencesAndNotificationsWithoutBrowser(t *testing.T) {
 			t.Fatalf("events did not reach the notification adapter: %v", expected)
 		}
 	}
+	checkOverview := func(wantLeftover bool) {
+		t.Helper()
+		response, err := server.Client().Get(server.URL + "/api/overview")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var overview app.Overview
+		if err := json.NewDecoder(response.Body).Decode(&overview); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, alert := range overview.Attention {
+			if alert.Kind == "session-leftover" && alert.PID == leftover.PID && alert.StartedAt == leftover.StartedAt {
+				found = true
+			}
+		}
+		if found != wantLeftover {
+			t.Fatalf("leftover alert present = %t, want %t", found, wantLeftover)
+		}
+	}
+	checkOverview(true)
 	select {
 	case event := <-delivered:
 		t.Fatalf("disabled or repeated notification: %+v", event)
 	case <-time.After(3500 * time.Millisecond):
 	}
+	checkOverview(true)
+	leftover.StartedAt++
+	processes.set([]app.Process{leftover})
+	checkOverview(false)
 }
 
 func TestBackgroundDeliversMemoryAndProjectStartFailure(t *testing.T) {

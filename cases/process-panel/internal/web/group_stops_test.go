@@ -237,4 +237,15 @@ func TestReviewedStopKeepsPinnedProjectGroupMember(t *testing.T) {
 	if running, _ := manager.State(child); !running {
 		t.Fatal("the pinned group member did not survive")
 	}
+
+	for _, action := range []string{"stop", "force", "restart", "force-restart"} {
+		groupRequest(t, handler, "POST", "/api/control/"+action, map[string]any{
+			"identity": parent, "confirmed": true,
+		}, nil, 409)
+	}
+	for _, identity := range []control.Identity{parent, child} {
+		if running, _ := manager.State(identity); !running {
+			t.Fatalf("unreviewed action stopped PID %d", identity.PID)
+		}
+	}
 }

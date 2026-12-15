@@ -54,7 +54,9 @@ Under **System notifications**, enable each event you want to receive.
 All four options start off.
 Memory notifications use a 1 GiB threshold per development process or running container.
 The service reports observed development server exits when it cannot identify a stop requested in the panel.
-A session leftover alert requires an observed coding agent exit and a surviving process with a confirmed session ID.
+Needs Attention retains an observed agent leftover while the same process remains visible.
+The system notification requires an observed coding agent process exit and a surviving process with a confirmed session ID.
+Closing a Codex session can leave its app server running. In that case the panel has no confirmed session-end signal.
 Allow notifications from the desktop notification provider in your system settings.
 On Linux, install `notify-send` if it is missing and run the service in a desktop session with notifications.
 On Windows, the service uses Windows PowerShell to send toasts.

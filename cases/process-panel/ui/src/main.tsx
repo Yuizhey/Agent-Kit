@@ -183,9 +183,9 @@ function ProcessControls({ processes }: { processes: Process[] }) {
       <p>Command: {process.command || 'Unavailable'}</p>
       {identity && process.workingDirectory && <Button onClick={() => void openDirectory(identity).catch(() => setMessage('Could not open working directory'))}>Open working directory</Button>}
       {process.command && <Button onClick={() => void navigator.clipboard.writeText(process.command)}>Copy command</Button>}
-      {entry && (!entry.parameters.executable || !entry.parameters.directory) && <p>Executable and working directory are required before restart.</p>}
+      {entry && !entry.projectGroup && (!entry.parameters.executable || !entry.parameters.directory) && <p>Executable and working directory are required before restart.</p>}
       <p>Project: {process.project || 'Not associated'}</p>
-      {entry && !entry.running ? <p>This process has exited.</p> : entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button>{entry.gracefulAvailable ? <><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('restart')}>Restart</Button></> : <p>Graceful stop is unavailable for this process on Windows.</p>}<Button onClick={() => void act('force')}>Force quit</Button><Button onClick={() => { if (window.confirm('Force quit this process and restart it?')) void act('force-restart', true) }}>Force quit and restart…</Button></> : eligibility.isLoading ? <p>Checking available actions…</p> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
+      {entry && !entry.running ? <p>This process has exited.</p> : entry?.projectGroup ? <p>Review and control this component in <a href="#projects">Projects</a>.</p> : entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button>{entry.gracefulAvailable ? <><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('restart')}>Restart</Button></> : <p>Graceful stop is unavailable for this process on Windows.</p>}<Button onClick={() => void act('force')}>Force quit</Button><Button onClick={() => { if (window.confirm('Force quit this process and restart it?')) void act('force-restart', true) }}>Force quit and restart…</Button></> : eligibility.isLoading ? <p>Checking available actions…</p> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
       <h4>Output</h4>
       {!entry?.outputAvailable ? <p>Output unavailable.</p> :
         <LogOutput lines={logs.data?.output.split('\n').map(text => ({ text })) ?? []} />}
@@ -204,7 +204,7 @@ function ListenerActions({ process }: { process: Process }) {
     enabled: !managed.isPending && !entry,
   })
   const availability = entry
-    ? entry.gracefulAvailable ? 'Stop, force quit, restart' : 'Force quit, force quit and restart'
+    ? entry.projectGroup ? 'Review and control in Projects' : entry.gracefulAvailable ? 'Stop, force quit, restart' : 'Force quit, force quit and restart'
     : eligibility.isLoading || managed.isPending ? 'Checking…'
       : eligibility.data?.eligible ? 'Manage process, stop with confirmation' : 'Read-only'
   return <p>Available actions: {availability}. <a href={`#processes?pid=${process.pid}&startedAt=${process.startedAt}`}>Inspect process</a></p>

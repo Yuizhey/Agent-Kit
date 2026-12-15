@@ -20,6 +20,7 @@ import (
 
 var ErrForbidden = errors.New("process is not eligible for this action")
 var ErrIdentity = errors.New("process identity changed or is unavailable")
+var ErrProjectReview = errors.New("review the affected processes in Projects before stopping or restarting this component")
 var ErrParameters = errors.New("executable and working directory are required")
 
 type Identity struct {
@@ -37,7 +38,7 @@ type Entry struct {
 	PanelLaunched     bool       `json:"panelLaunched"`
 	OutputAvailable   bool       `json:"outputAvailable"`
 	Running           bool       `json:"running"`
-	ProjectGroup      bool       `json:"-"`
+	ProjectGroup      bool       `json:"projectGroup"`
 	GracefulAvailable bool       `json:"gracefulAvailable"`
 }
 type StoredProcess struct {
@@ -470,6 +471,10 @@ func (m *Manager) restart(id Identity, p Parameters, force bool) (Identity, erro
 		m.mu.Unlock()
 		return Identity{}, ErrForbidden
 	}
+	if r.projectGroup {
+		m.mu.Unlock()
+		return Identity{}, ErrProjectReview
+	}
 	if p.Executable == "" && p.Directory == "" {
 		p = r.params
 	}
@@ -542,6 +547,20 @@ func (m *Manager) ProjectGroupAlive(id Identity) bool {
 func (m *Manager) Stop(id Identity, force, confirmed bool) error {
 	m.operation.Lock()
 	defer m.operation.Unlock()
+	return m.stop(id, force, confirmed)
+}
+
+// StopIndividual accepts only actions that target one process.
+func (m *Manager) StopIndividual(id Identity, force, confirmed bool) error {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	m.mu.Lock()
+	record := m.items[id]
+	projectGroup := record != nil && record.projectGroup
+	m.mu.Unlock()
+	if projectGroup {
+		return ErrProjectReview
+	}
 	return m.stop(id, force, confirmed)
 }
 

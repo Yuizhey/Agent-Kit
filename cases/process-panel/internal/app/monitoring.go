@@ -109,6 +109,7 @@ type Overview struct {
 	Attention            []Attention        `json:"attention"`
 	History              []HistoryEvent     `json:"history"`
 	Samples              []ResourceSample   `json:"samples"`
+	sessionLeftovers     []Attention
 }
 
 // Monitor records process starts, exits, and resource samples while the browser is closed.
@@ -171,6 +172,8 @@ func (p *Panel) capture(ctx context.Context, now time.Time) error {
 	}
 	p.monitorMu.Lock()
 	previous := p.monitorSnapshot
+	snapshot.sessionLeftovers = trackSessionLeftovers(previous, snapshot)
+	snapshot.addSessionLeftovers(snapshot.sessionLeftovers)
 	p.monitorSnapshot = snapshot
 	p.monitorMu.Unlock()
 	p.notifySnapshot(previous, snapshot)
@@ -211,7 +214,15 @@ func (p *Panel) LiveOverview(ctx context.Context) (Overview, error) {
 	if err != nil {
 		return Overview{}, err
 	}
-	return p.liveSnapshot(ctx, time.Now(), processes)
+	overview, err := p.liveSnapshot(ctx, time.Now(), processes)
+	if err != nil {
+		return Overview{}, err
+	}
+	p.monitorMu.RLock()
+	leftovers := p.monitorSnapshot.sessionLeftovers
+	p.monitorMu.RUnlock()
+	overview.addSessionLeftovers(leftovers)
+	return overview, nil
 }
 
 func (p *Panel) liveSnapshot(ctx context.Context, now time.Time, processes []Process) (Overview, error) {
@@ -408,4 +419,50 @@ func makeResourceSample(now time.Time, overview Overview) ResourceSample {
 		sample.Containers = append(sample.Containers, metric)
 	}
 	return sample
+}
+
+func sameLeftover(a, b Attention) bool {
+	return a.Kind == b.Kind && a.PID == b.PID && a.StartedAt == b.StartedAt
+}
+
+func trackSessionLeftovers(before, after Overview) []Attention {
+	previous := indexProcesses(before.ProcessesList)
+	current := indexProcesses(after.ProcessesList)
+	leftovers := make([]Attention, 0, len(before.sessionLeftovers))
+	for _, alert := range before.sessionLeftovers {
+		if _, running := current[ProcessID{PID: alert.PID, StartedAt: alert.StartedAt}]; running {
+			leftovers = append(leftovers, alert)
+		}
+	}
+	for id, child := range current {
+		process := previous[id]
+		owner := process.AgentProcess
+		_, ownerObserved := previous[owner]
+		_, ownerAlive := current[owner]
+		if !ownerObserved || ownerAlive || process.Session == "" ||
+			process.Agent != child.Agent || process.Session != child.Session {
+			continue
+		}
+		alert := Attention{
+			Kind: "session-leftover", Title: "Agent session process remains",
+			Detail:     fmt.Sprintf("%s (PID %d) remains after its %s agent exited.", process.Name, process.PID, process.Agent),
+			Suggestion: "Inspect the process before stopping it.", PID: id.PID, StartedAt: id.StartedAt,
+		}
+		if !slices.ContainsFunc(leftovers, func(previous Attention) bool { return sameLeftover(previous, alert) }) {
+			leftovers = append(leftovers, alert)
+		}
+	}
+	return leftovers
+}
+
+func (overview *Overview) addSessionLeftovers(leftovers []Attention) {
+	current := indexProcesses(overview.ProcessesList)
+	for _, alert := range leftovers {
+		if _, running := current[ProcessID{PID: alert.PID, StartedAt: alert.StartedAt}]; !running {
+			continue
+		}
+		if !slices.ContainsFunc(overview.Attention, func(existing Attention) bool { return sameLeftover(existing, alert) }) {
+			overview.Attention = append(overview.Attention, alert)
+		}
+	}
 }

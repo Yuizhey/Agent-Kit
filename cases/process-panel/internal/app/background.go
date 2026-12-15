@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
@@ -188,16 +189,15 @@ func (p *Panel) notifySnapshot(before, after Overview) {
 	p.notifyMemory(after)
 	previous := indexProcesses(before.ProcessesList)
 	current := indexProcesses(after.ProcessesList)
-	for id, process := range previous {
-		child, stillRunning := current[id]
-		owner := process.AgentProcess
-		_, ownerObserved := previous[owner]
-		_, ownerAlive := current[owner]
-		if stillRunning && ownerObserved && !ownerAlive && process.Session != "" &&
-			process.Agent == child.Agent && process.Session == child.Session {
-			message := fmt.Sprintf("%s (PID %d) remains after its %s agent exited.", process.Name, process.PID, process.Agent)
-			p.notify(Notification{"session-leftover", "Agent session process remains", message})
+	for _, leftover := range after.sessionLeftovers {
+		if !slices.ContainsFunc(before.sessionLeftovers, func(previous Attention) bool {
+			return sameLeftover(previous, leftover)
+		}) {
+			p.notify(Notification{leftover.Kind, leftover.Title, leftover.Detail})
 		}
+	}
+	for id, process := range previous {
+		_, stillRunning := current[id]
 		if !stillRunning && process.LikelyDevelopment && len(process.Ports) > 0 && !p.deliberateExit(id, previous) {
 			message := fmt.Sprintf("%s (PID %d) exited.", process.Name, process.PID)
 			p.notify(Notification{"server-exit", "Server exited", message})
