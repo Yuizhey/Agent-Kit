@@ -271,7 +271,6 @@ func TestManagedProcessRestartAndOutput(t *testing.T) {
 	owned := []identity{first.Identity}
 	defer func() {
 		for _, id := range owned {
-			action("force", map[string]any{"identity": id})
 			if p, err := process.NewProcess(int32(id.PID)); err == nil {
 				if started, err := p.CreateTime(); err == nil && started == id.StartedAt {
 					_ = p.Kill()
