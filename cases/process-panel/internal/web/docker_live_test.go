@@ -40,6 +40,9 @@ services:
     depends_on:
       upstream:
         condition: service_healthy
+      unused:
+        condition: service_started
+        required: false
     command:
       - sh
       - -ec

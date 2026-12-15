@@ -199,8 +199,13 @@ func (g Group) run(ctx context.Context, host, action string) error {
 		if err != nil {
 			return err
 		}
-		if err := g.checkStartServices(model); err != nil {
+		complete, err := g.checkStartServices(model)
+		if err != nil {
 			return err
+		}
+		if !complete {
+			// A project-wide wait also waits for absent optional services.
+			options = nil
 		}
 	}
 	if action == "stop" || action == "restart" {
@@ -216,31 +221,37 @@ func (g Group) run(ctx context.Context, host, action string) error {
 	return err
 }
 
-func (g Group) checkStartServices(model []byte) error {
+func (g Group) checkStartServices(model []byte) (bool, error) {
 	var config struct {
 		Services map[string]struct {
-			Scale  *int `json:"scale"`
+			Scale     *int `json:"scale"`
+			DependsOn map[string]struct {
+				Required *bool `json:"required"`
+			} `json:"depends_on"`
 			Deploy struct {
 				Replicas *int `json:"replicas"`
 			} `json:"deploy"`
 		} `json:"services"`
 	}
 	if err := json.Unmarshal(model, &config); err != nil {
-		return fmt.Errorf("could not read the Compose service configuration: %w", err)
+		return false, fmt.Errorf("could not read the Compose service configuration: %w", err)
 	}
 	for _, name := range g.Services {
-		if _, ok := config.Services[name]; !ok {
-			return fmt.Errorf("Compose configuration no longer includes service %q", name)
+		service, ok := config.Services[name]
+		if !ok {
+			return false, fmt.Errorf("Compose configuration no longer includes service %q", name)
+		}
+		for _, dependency := range slices.Sorted(maps.Keys(service.DependsOn)) {
+			rule := service.DependsOn[dependency]
+			if rule.Required != nil && !*rule.Required || slices.Contains(g.Services, dependency) {
+				continue
+			}
+			target := config.Services[dependency]
+			if target.Deploy.Replicas != nil && *target.Deploy.Replicas == 0 || target.Scale != nil && *target.Scale == 0 {
+				continue
+			}
+			return false, fmt.Errorf("Compose service %q needs a container for %q", name, dependency)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(config.Services)) {
-		service := config.Services[name]
-		if service.Deploy.Replicas != nil && *service.Deploy.Replicas == 0 || service.Scale != nil && *service.Scale == 0 {
-			continue
-		}
-		if !slices.Contains(g.Services, name) {
-			return fmt.Errorf("Compose service %q has no container to start", name)
-		}
-	}
-	return nil
+	return len(g.Services) == len(config.Services), nil
 }
