@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -10,6 +10,23 @@ import { fileURLToPath } from 'node:url'
 const binDir = fileURLToPath(new URL('../../bin/', import.meta.url))
 const suffix = process.platform === 'win32' ? '.exe' : ''
 const fixtureName = 'process-fixture' + suffix
+
+type Identity = { pid: number, startedAt: number }
+
+async function stopManagedFixtures(page: Page, serviceURL: string, fixtures?: Identity[]) {
+  const response = await page.request.get(`${serviceURL}/api/control`, { timeout: 2_000 }).catch(() => undefined)
+  if (!response?.ok()) return
+
+  const entries: { identity: Identity, running: boolean }[] = await response.json()
+  for (const { identity, running } of entries) {
+    if (!running || (fixtures && !fixtures.some(fixture =>
+      fixture.pid === identity.pid && fixture.startedAt === identity.startedAt))) continue
+    await page.request.post(`${serviceURL}/api/control/force`, {
+      data: { identity }, timeout: 2_000,
+    }).catch(() => undefined)
+  }
+}
+
 
 test('loads the panel and lists a newly started local process', async ({ page }) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'process-panel-'))
@@ -180,13 +197,7 @@ test('loads the panel and lists a newly started local process', async ({ page })
     await page.getByRole('button', { name: 'Light' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   } finally {
-    if (serviceURL) {
-      const response = await page.request.get(`${serviceURL}/api/control`).catch(() => undefined)
-      if (response?.ok()) {
-        const entries: { identity: { pid: number, startedAt: number } }[] = await response.json()
-        for (const entry of entries) await page.request.post(`${serviceURL}/api/control/force`, { data: { identity: entry.identity } }).catch(() => undefined)
-      }
-    }
+    if (serviceURL) await stopManagedFixtures(page, serviceURL)
     output.close()
     panel.kill()
     await panelClosed
@@ -370,7 +381,7 @@ test('Stop All keeps pins and resets one-time exclusions', async ({ page }) => {
   })
   const closed = new Promise(resolve => panel.once('close', resolve))
   const output = createInterface({ input: panel.stdout })
-  const fixtures: { pid: number, startedAt: number }[] = []
+  const fixtures: Identity[] = []
   let serviceURL = ''
   try {
     const [line] = await once(output, 'line', { signal: AbortSignal.timeout(10_000) })
@@ -407,9 +418,7 @@ test('Stop All keeps pins and resets one-time exclusions', async ({ page }) => {
     await preview.getByRole('button', { name: 'Confirm group stop' }).click()
     await expect.poll(running).toEqual([pinned.pid])
   } finally {
-    for (const identity of fixtures) {
-      await page.request.post(`${serviceURL}/api/control/force`, { data: { identity } }).catch(() => undefined)
-    }
+    if (serviceURL && fixtures.length) await stopManagedFixtures(page, serviceURL, fixtures)
     output.close()
     panel.kill()
     await closed

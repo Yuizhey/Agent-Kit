@@ -234,9 +234,9 @@ func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 		case "save":
 			err = panel.Control().Save(request.Identity, request.Parameters)
 		case "stop":
-			err = panel.Control().Stop(request.Identity, false, request.Confirmed)
+			err = panel.Control().StopIndividual(request.Identity, false, request.Confirmed)
 		case "force":
-			err = panel.Control().Stop(request.Identity, true, false)
+			err = panel.Control().StopIndividual(request.Identity, true, false)
 		case "restart":
 			id, err = panel.Control().Restart(request.Identity, request.Parameters)
 		case "force-restart":
