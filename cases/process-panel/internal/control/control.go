@@ -1,0 +1,356 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/shirou/gopsutil/v4/process"
+)
+
+var ErrForbidden = errors.New("process is not eligible for this action")
+var ErrIdentity = errors.New("process identity changed or is unavailable")
+var ErrParameters = errors.New("executable and working directory are required")
+
+type Identity struct {
+	PID       int32 `json:"pid"`
+	StartedAt int64 `json:"startedAt"`
+}
+type Parameters struct {
+	Executable string   `json:"executable"`
+	Args       []string `json:"args"`
+	Directory  string   `json:"directory"`
+}
+type Entry struct {
+	Identity        Identity   `json:"identity"`
+	Parameters      Parameters `json:"parameters"`
+	OutputAvailable bool       `json:"outputAvailable"`
+	Running         bool       `json:"running"`
+}
+type Store interface {
+	SaveProcess(context.Context, Identity, Parameters) error
+	LoadProcesses(context.Context) (map[Identity]Parameters, error)
+}
+type buffer struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (b *buffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.data = append(b.data, p...)
+	if len(b.data) > 1<<20 {
+		b.data = append([]byte(nil), b.data[len(b.data)-(1<<20):]...)
+	}
+	return len(p), nil
+}
+func (b *buffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return string(b.data) }
+
+type record struct {
+	params  Parameters
+	output  *buffer
+	running bool
+}
+type Manager struct {
+	operation sync.Mutex
+	mu        sync.Mutex
+	items     map[Identity]*record
+	store     Store
+}
+
+func New(store Store) *Manager {
+	m := &Manager{items: map[Identity]*record{}, store: store}
+	if store != nil {
+		if saved, err := store.LoadProcesses(context.Background()); err == nil {
+			for id, p := range saved {
+				if _, err := inspect(id); err == nil {
+					m.items[id] = &record{params: p, running: true}
+				}
+			}
+		}
+	}
+	return m
+}
+func inspect(id Identity) (*process.Process, error) {
+	if id.PID <= 1 || id.StartedAt <= 0 {
+		return nil, ErrIdentity
+	}
+	p, err := process.NewProcess(id.PID)
+	if err != nil {
+		return nil, ErrIdentity
+	}
+	started, err := p.CreateTime()
+	if err != nil || started != id.StartedAt {
+		return nil, ErrIdentity
+	}
+	return p, nil
+}
+func eligible(id Identity) error {
+	p, err := inspect(id)
+	if err != nil {
+		return err
+	}
+	if id.PID == int32(os.Getpid()) {
+		return ErrForbidden
+	}
+	// Protect every ancestor of the service, including its terminal and launcher.
+	current := int32(os.Getpid())
+	for current > 1 {
+		q, e := process.NewProcess(current)
+		if e != nil {
+			break
+		}
+		parent, e := q.Ppid()
+		if e != nil || parent <= 0 || parent == current {
+			break
+		}
+		if parent == id.PID {
+			return ErrForbidden
+		}
+		current = parent
+	}
+	owner, err := p.Username()
+	if err != nil || owner == "" {
+		return ErrForbidden
+	}
+	me, err := user.Current()
+	if err != nil || !strings.EqualFold(owner, me.Username) {
+		return ErrForbidden
+	}
+	if runtime.GOOS != "windows" {
+		uids, e := p.Uids()
+		if e != nil || len(uids) == 0 || uids[0] == 0 {
+			return ErrForbidden
+		}
+	}
+	name, err := p.Name()
+	if err != nil {
+		return ErrForbidden
+	}
+	name = strings.ToLower(strings.TrimSuffix(filepath.Base(name), ".exe"))
+	allowed := name == "node" || name == "ruby" || name == "java" || name == "go" || name == "cargo" || strings.HasPrefix(name, "python") || strings.HasPrefix(name, "process-fixture") || strings.HasPrefix(name, "worker")
+	if !allowed {
+		return ErrForbidden
+	}
+	return nil
+}
+func validate(p Parameters) error {
+	if strings.TrimSpace(p.Executable) == "" || strings.TrimSpace(p.Directory) == "" {
+		return ErrParameters
+	}
+	info, err := os.Stat(p.Directory)
+	if err != nil || !info.IsDir() {
+		return ErrParameters
+	}
+	if filepath.IsAbs(p.Executable) {
+		info, err = os.Stat(p.Executable)
+		if err != nil || info.IsDir() {
+			return ErrParameters
+		}
+	} else if _, err = exec.LookPath(p.Executable); err != nil {
+		return ErrParameters
+	}
+	return nil
+}
+func (m *Manager) save(id Identity, p Parameters) error {
+	if m.store != nil {
+		return m.store.SaveProcess(context.Background(), id, p)
+	}
+	return nil
+}
+func (m *Manager) Entries() []Entry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Entry, 0, len(m.items))
+	for id, r := range m.items {
+		_, err := inspect(id)
+		out = append(out, Entry{id, r.params, r.output != nil, r.running && err == nil})
+	}
+	return out
+}
+func (m *Manager) adopt(id Identity) error {
+	if err := eligible(id); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.items[id]; ok {
+		return nil
+	}
+	if err := m.save(id, Parameters{}); err != nil {
+		return err
+	}
+	m.items[id] = &record{running: true}
+	return nil
+}
+func (m *Manager) saveParameters(id Identity, p Parameters) error {
+	if err := validate(p); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.items[id]
+	if !ok {
+		return ErrForbidden
+	}
+	if _, err := inspect(id); err != nil {
+		return err
+	}
+	if err := m.save(id, p); err != nil {
+		return err
+	}
+	r.params = p
+	return nil
+}
+func (m *Manager) launch(p Parameters) (Identity, error) {
+	if err := validate(p); err != nil {
+		return Identity{}, err
+	}
+	out := &buffer{}
+	cmd := exec.Command(p.Executable, p.Args...)
+	prepareCommand(cmd)
+	cmd.Dir = p.Directory
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Start(); err != nil {
+		return Identity{}, err
+	}
+	proc, err := process.NewProcess(int32(cmd.Process.Pid))
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return Identity{}, err
+	}
+	started, err := proc.CreateTime()
+	if err != nil || started <= 0 {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return Identity{}, ErrIdentity
+	}
+	id := Identity{int32(cmd.Process.Pid), started}
+	if err := m.save(id, p); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return Identity{}, err
+	}
+	m.mu.Lock()
+	m.items[id] = &record{params: p, output: out, running: true}
+	m.mu.Unlock()
+	go func() {
+		_ = cmd.Wait()
+		m.mu.Lock()
+		if r := m.items[id]; r != nil {
+			r.running = false
+		}
+		m.mu.Unlock()
+	}()
+	return id, nil
+}
+func (m *Manager) stop(id Identity, force, confirmed bool) error {
+	m.mu.Lock()
+	_, managed := m.items[id]
+	m.mu.Unlock()
+	if !managed {
+		if !confirmed {
+			return ErrForbidden
+		}
+		if err := eligible(id); err != nil {
+			return err
+		}
+	}
+	p, err := inspect(id)
+	if err != nil {
+		return err
+	}
+	if force {
+		if !managed {
+			return ErrForbidden
+		}
+		return p.Kill()
+	}
+	if !managed {
+		return p.Terminate()
+	}
+	return gracefulStop(p)
+}
+func (m *Manager) restart(id Identity, p Parameters) (Identity, error) {
+	m.mu.Lock()
+	r, ok := m.items[id]
+	if !ok {
+		m.mu.Unlock()
+		return Identity{}, ErrForbidden
+	}
+	if p.Executable == "" && p.Directory == "" {
+		p = r.params
+	}
+	m.mu.Unlock()
+	if err := validate(p); err != nil {
+		return Identity{}, err
+	}
+	if err := m.saveParameters(id, p); err != nil {
+		return Identity{}, err
+	}
+	if err := m.stop(id, false, false); err != nil {
+		return Identity{}, err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := inspect(id); err != nil {
+			return m.launch(p)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return Identity{}, fmt.Errorf("process did not exit after graceful stop")
+}
+func (m *Manager) Logs(id Identity) (string, bool) {
+	m.mu.Lock()
+	r, ok := m.items[id]
+	var out *buffer
+	if ok {
+		out = r.output
+	}
+	m.mu.Unlock()
+	if out == nil {
+		return "", false
+	}
+	return out.String(), true
+}
+
+// Eligible reports whether an individually confirmed stop can target this process.
+func (m *Manager) Eligible(id Identity) bool { return eligible(id) == nil }
+
+// Serialize actions so concurrent requests cannot restart or stop the same process twice.
+func (m *Manager) Adopt(id Identity) error {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	return m.adopt(id)
+}
+func (m *Manager) Save(id Identity, p Parameters) error {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	return m.saveParameters(id, p)
+}
+func (m *Manager) Launch(p Parameters) (Identity, error) {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	return m.launch(p)
+}
+func (m *Manager) Stop(id Identity, force, confirmed bool) error {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	return m.stop(id, force, confirmed)
+}
+func (m *Manager) Restart(id Identity, p Parameters) (Identity, error) {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	return m.restart(id, p)
+}

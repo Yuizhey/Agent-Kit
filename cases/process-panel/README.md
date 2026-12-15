@@ -1,9 +1,20 @@
 # Process Panel
 
-Process Panel shows the processes that are visible on this computer.
-Overview previews the local process list.
-Open Processes to see all visible process names and PIDs without adding a project.
-Select Refresh to request a new snapshot.
+Process Panel lists processes visible on this computer and updates the list through SSE.
+Open Processes to inspect a process, launch a command, manage a process, or read captured output.
+Open Ports to find a listener and inspect its process.
+
+The service identifies a process by PID and start time.
+A discovered process needs confirmation before an individual stop.
+The service allows control only for supported development processes owned by the current user.
+The service protects its own process and ancestors.
+A process becomes managed only after the panel launches it or the user selects Manage process.
+Enter an executable, working directory, and optional arguments before restarting a process.
+Enter one argument per line.
+The service stores launch parameters locally and captures output from panel launches.
+Output from processes started elsewhere is unavailable.
+Windows graceful stops require a process group attached to the service console.
+If a graceful stop is unavailable, the panel reports an error and offers force quit for managed processes.
 Settings saves the light or dark theme in a local SQLite database.
 
 ## Build and run
@@ -29,8 +40,9 @@ To use another directory, pass `-data-dir <path>` to the service.
 ## Tests
 
 Build the UI before you run the Go tests.
-The Go tests check the HTTP process list and verify that the theme persists across service restarts.
-Playwright opens the built panel, starts a disposable process, and checks its name and PID in the browser.
+The Go tests use disposable processes to check discovery, port lookup, stop confirmation, restart, and captured output.
+Playwright checks the live process list, confirmation, log filters, and line copying.
+The CI matrix runs these checks on macOS, Windows, and Linux.
 
 ```sh
 go test ./...

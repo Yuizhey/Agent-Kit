@@ -3,9 +3,9 @@ import {
   Activity, Boxes, Cable, Clock3, Folder, LayoutDashboard, List,
   Moon, RefreshCw, Settings2, Sun, Terminal,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
-import { readProcesses, readTheme, saveTheme, themeKey } from './api'
+import { control, openDirectory, readEligibility, readLogs, readManaged, readProcesses, readTheme, saveTheme, themeKey, type Process, type Parameters } from './api'
 import { Button } from './components/button'
 import { ProcessTable } from './components/process-table'
 import './styles.css'
@@ -39,7 +39,7 @@ function subscribeToNavigation(onChange: () => void) {
 }
 
 function currentPage() {
-  const id = window.location.hash.slice(1)
+  const id = window.location.hash.slice(1).split('?')[0]
   return destinations.find(destination => destination.id === id) ?? destinations[0]
 }
 
@@ -83,6 +83,8 @@ function Processes({ overview }: { overview: boolean }) {
     queryFn: ({ signal }) => readProcesses(signal),
   })
 
+
+
   return (
     <>
       <div className="process-toolbar">
@@ -103,6 +105,7 @@ function Processes({ overview }: { overview: boolean }) {
             : 'Could not load local processes. Select Refresh to try again.'}
         </p>
       )}
+      {!overview && <ProcessControls processes={processes.data ?? []} />}
       {processes.data && (
         <div className={overview && processes.data.length > 0 ? 'overview-grid' : undefined}>
           <ProcessTable key={overview ? 'preview' : 'all'} processes={processes.data} preview={overview} />
@@ -113,7 +116,104 @@ function Processes({ overview }: { overview: boolean }) {
   )
 }
 
+function ProcessControls({ processes }: { processes: Process[] }) {
+  const [selected, setSelected] = useState<number | null>(null)
+  const [executable, setExecutable] = useState('')
+  const [args, setArgs] = useState('')
+  const [directory, setDirectory] = useState('')
+  const [message, setMessage] = useState('')
+  const [search, setSearch] = useState('')
+  const [errorsOnly, setErrorsOnly] = useState(false)
+  const [pauseScroll, setPauseScroll] = useState(false)
+  const managed = useQuery({ queryKey: ['managed'], queryFn: readManaged, refetchInterval: 3000 })
+  useEffect(() => {
+    const update = () => { const pid = Number(new URLSearchParams(location.hash.split('?')[1] ?? '').get('pid')); if (pid) setSelected(pid) }
+    update(); window.addEventListener('hashchange', update); return () => window.removeEventListener('hashchange', update)
+  }, [])
+  const process = processes.find(p => p.pid === selected)
+  const entry = managed.data?.find(item => item.identity.pid === process?.pid && item.identity.startedAt === process.startedAt)
+  const identity = process && { pid: process.pid, startedAt: process.startedAt }
+  useEffect(() => {
+    if (!entry) return
+    setExecutable(entry.parameters.executable ?? '')
+    setDirectory(entry.parameters.directory ?? '')
+    setArgs((entry.parameters.args ?? []).join('\n'))
+  }, [entry?.identity.pid, entry?.identity.startedAt])
+  const eligibility = useQuery({ queryKey: ['eligibility', identity?.pid, identity?.startedAt], queryFn: () => readEligibility(identity!), enabled: !!identity && !entry })
+  const logs = useQuery({ queryKey: ['logs', identity?.pid, identity?.startedAt], queryFn: () => readLogs(identity!), enabled: !!entry?.outputAvailable })
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    if (!identity || !entry?.outputAvailable) return
+    const stream = new EventSource(`/api/logs/events?pid=${identity.pid}&startedAt=${identity.startedAt}`)
+    stream.onmessage = event => { try { queryClient.setQueryData(['logs', identity.pid, identity.startedAt], JSON.parse(event.data)) } catch { /* Ignore malformed events. */ } }
+    return () => stream.close()
+  }, [identity?.pid, identity?.startedAt, entry?.outputAvailable, queryClient])
+  const parameters = (): Parameters => ({ executable, args: args ? args.split('\n') : [], directory })
+  const act = async (action: string, confirmed = false) => {
+    try {
+      const result = await control(action, identity, parameters(), confirmed)
+      setMessage(action === 'restart' || action === 'launch' ? `Started PID ${result.identity.pid}` : `${action} completed`)
+      if (result.identity.pid) setSelected(result.identity.pid)
+      await managed.refetch()
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Action failed') }
+  }
+  const lines = (logs.data?.output ?? '').split('\n').filter(line => line.toLowerCase().includes(search.toLowerCase()) && (!errorsOnly || /error|fatal|exception/i.test(line)))
+  return <section className="card settings-card"><div className="card-header"><h2>Process controls</h2></div><div className="settings-body">
+    <label>Executable <input value={executable} onChange={event => setExecutable(event.target.value)} /></label>{' '}
+    <label>Working directory <input value={directory} onChange={event => setDirectory(event.target.value)} /></label>{' '}
+    <label>Arguments, one per line <textarea value={args} onChange={event => setArgs(event.target.value)} /></label>{' '}
+    <Button onClick={() => void act('launch')}>Launch</Button>
+    {process && <div><h3>{process.name} (PID {process.pid})</h3>
+      <p>Source: {process.launchSource}; working directory: {process.workingDirectory || 'Unavailable'}</p>
+      <p>Command: {process.command || 'Unavailable'}</p>
+      {identity && process.workingDirectory && <Button onClick={() => void openDirectory(identity).catch(() => setMessage('Could not open working directory'))}>Open working directory</Button>}
+      {process.command && <Button onClick={() => void navigator.clipboard.writeText(process.command)}>Copy command</Button>}
+      {entry && (!entry.parameters.executable || !entry.parameters.directory) && <p>Executable and working directory are required before restart.</p>}
+      {entry ? <><Button onClick={() => void act('save')}>Save launch parameters</Button><Button onClick={() => void act('stop')}>Stop</Button><Button onClick={() => void act('force')}>Force quit</Button><Button onClick={() => void act('restart')}>Restart</Button></> : eligibility.data?.eligible ? <><Button onClick={() => void act('adopt')}>Manage process</Button><Button onClick={() => { if (window.confirm(`Stop PID ${process.pid}?`)) void act('stop', true) }}>Stop…</Button></> : <p>Read-only: process control is unavailable.</p>}
+      <h4>Output</h4>
+      {!entry?.outputAvailable ? <p>Output unavailable.</p> : <><label>Search output <input value={search} onChange={event => setSearch(event.target.value)} /></label><label><input type="checkbox" checked={errorsOnly} onChange={event => setErrorsOnly(event.target.checked)} /> Errors only</label><label><input type="checkbox" checked={pauseScroll} onChange={event => setPauseScroll(event.target.checked)} /> Pause scrolling</label><div style={{maxHeight: 240, overflow: 'auto'}} ref={node => { if (node && !pauseScroll) node.scrollTop = node.scrollHeight }}>{lines.map((line, index) => <div key={index}><code>{line}</code> <button type="button" onClick={() => void navigator.clipboard.writeText(line)}>Copy line</button></div>)}</div></>}
+    </div>}
+    {message && <p role="status">{message}</p>}
+  </div></section>
+}
+
+function Ports() {
+  const [port, setPort] = useState('')
+  const processes = useQuery({ queryKey: ['processes'], queryFn: ({ signal }) => readProcesses(signal) })
+  const matches = processes.data?.filter(process => process.ports?.includes(Number(port))) ?? []
+  return <section className="card settings-card">
+    <div className="card-header"><h2>Find a listener</h2></div>
+    <div className="settings-body">
+      <label>Port <input type="number" min="1" max="65535" value={port} onChange={event => setPort(event.target.value)} /></label>
+      {processes.isPending && <p>Loading processes…</p>}
+      {processes.isError && <p role="alert">Could not read processes.</p>}
+      {port && processes.data && matches.length === 0 && <p>No listener found. The operating system may restrict process information.</p>}
+      {matches.map(process => <div key={process.pid}>
+        <h3>{process.name} (PID {process.pid})</h3>
+        <p>Project: Not associated</p>
+        <p>Launch source: {process.launchSource}</p>
+        <p>Uptime: {process.startedAt ? `${Math.max(0, Math.floor((Date.now() - process.startedAt) / 60000))} minutes` : 'Unavailable'}</p>
+        <p>Working directory: {process.workingDirectory || 'Unavailable'}</p>
+        <p>Command: {process.command || 'Unavailable'}</p>
+        <a href={`http://localhost:${port}`} target="_blank" rel="noreferrer">Open URL</a>{' '}
+        <a href={`#processes?pid=${process.pid}`}>Inspect available actions</a>{' '}
+        {process.workingDirectory && <Button onClick={() => void openDirectory({ pid: process.pid, startedAt: process.startedAt })}>Open working directory</Button>}
+        {process.command && <Button onClick={() => void navigator.clipboard.writeText(process.command)}>Copy command</Button>}
+      </div>)}
+    </div>
+  </section>
+}
+
 function App() {
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    const events = new EventSource('/api/processes/events')
+    const update = (event: MessageEvent) => {
+      try { queryClient.setQueryData(['processes'], JSON.parse(event.data)) } catch { /* Ignore malformed events. */ }
+    }
+    events.addEventListener('processes', update as EventListener)
+    return () => events.close()
+  }, [queryClient])
   const page = useSyncExternalStore(subscribeToNavigation, currentPage)
   const theme = useQuery(themeQuery)
 
@@ -149,6 +249,7 @@ function App() {
         {page.id === 'overview' || page.id === 'processes'
           ? <Processes overview={page.id === 'overview'} />
           : page.id === 'settings' ? <ThemeSettings />
+            : page.id === 'ports' ? <Ports />
             : <p className="notice">This view is planned for a later release.</p>}
       </main>
     </div>
