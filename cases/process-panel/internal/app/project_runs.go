@@ -2,18 +2,15 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
-	"net"
-	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/compose"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/workspace"
 )
 
 type Component struct {
@@ -26,14 +23,20 @@ type Component struct {
 	ComponentRun
 }
 type ComponentRun struct {
-	Status    string           `json:"status,omitempty"`
-	Identity  control.Identity `json:"identity"`
-	Attempts  int              `json:"attempts"`
-	Error     string           `json:"error,omitempty"`
-	Output    string           `json:"output,omitempty"`
-	ChangedAt time.Time        `json:"changedAt"`
-	Restart   bool             `json:"restart,omitempty"`
+	Status         string           `json:"status,omitempty"`
+	Identity       control.Identity `json:"identity"`
+	Attempts       int              `json:"attempts"`
+	Error          string           `json:"error,omitempty"`
+	Output         string           `json:"output,omitempty"`
+	ChangedAt      time.Time        `json:"changedAt"`
+	RetryAfterStop bool             `json:"retryAfterStop,omitempty"`
+	Restart        bool             `json:"restart,omitempty"`
 }
+
+func (r ComponentRun) stopPending() bool {
+	return r.Status == "stop requested" || r.Status == "stopping"
+}
+
 type ProjectAction struct {
 	Directory string       `json:"directory"`
 	Component string       `json:"component,omitempty"`
@@ -50,19 +53,26 @@ func (p *Panel) SaveComponents(path string, components []Component) error {
 		if copy == nil {
 			return errors.New("working copy is not saved")
 		}
-		names := map[string]bool{}
+		names := map[string]*Component{}
 		for i := range components {
 			c := &components[i]
-			if c.Name == "" || names[c.Name] {
+			if c.Name == "" || names[c.Name] != nil {
 				return errors.New("component names must be nonempty and unique")
 			}
-			names[c.Name] = true
+			names[c.Name] = c
 			c.ComponentRun = ComponentRun{}
-			c.Parameters.Directory = path
+			if c.Parameters.Directory == "" {
+				c.Parameters.Directory = path
+			}
+			actual, err := workspace.Directory(c.Parameters.Directory)
+			if err != nil || !workspace.Contains(actual, path) {
+				return fmt.Errorf("%s: launch directory must be inside the working copy", c.Name)
+			}
+			c.Parameters.Directory = actual
 			if c.Parameters.Executable == "" {
 				return errors.New("enter an executable for each component")
 			}
-			if c.Compose && !foregroundCompose(c.Parameters) {
+			if c.Compose && !compose.Foreground(c.Parameters) {
 				return errors.New("use a foreground Docker Compose up command without a project name override")
 			}
 			if c.Compose && (len(c.Dependencies) != 0 || c.ReadyPort != 0 || c.AutoRecover) {
@@ -73,66 +83,24 @@ func (p *Panel) SaveComponents(path string, components []Component) error {
 			}
 		}
 		for _, old := range copy.Components {
-			if names[old.Name] {
+			if names[old.Name] != nil {
 				continue
 			}
 			running, _ := p.manager.State(old.Identity)
-			if running || old.Status == "queued" || old.Status == "starting" || old.Status == "stopping" {
+			if running || p.manager.ProjectGroupAlive(old.Identity) || old.Restart || old.stopPending() || old.Status == "queued" || old.Status == "starting" || old.Status == "recovering" {
 				return fmt.Errorf("stop %s before removing it", old.Name)
 			}
 		}
-		staged := WorkingCopy{Components: components}
+		checked := map[string]bool{}
+		active := map[string]bool{}
 		for _, c := range components {
-			if err := checkDependencies(&staged, c.Name, map[string]bool{}, names); err != nil {
+			if err := checkDependencies(c.Name, active, checked, names); err != nil {
 				return err
 			}
 		}
 		copy.Components = components
 		return nil
 	})
-}
-
-func foregroundCompose(parameters control.Parameters) bool {
-	executable := strings.TrimSuffix(strings.ToLower(filepath.Base(parameters.Executable)), ".exe")
-	args := parameters.Args
-	switch executable {
-	case "docker":
-		if len(args) == 0 || args[0] != "compose" {
-			return false
-		}
-		args = args[1:]
-	case "docker-compose":
-	default:
-		return false
-	}
-	if !slices.Contains(args, "up") {
-		return false
-	}
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "--detach") || strings.HasPrefix(arg, "--wait") ||
-			strings.HasPrefix(arg, "--project-name") || strings.HasPrefix(arg, "-p") ||
-			(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg, 'd')) {
-			return false
-		}
-	}
-	return true
-}
-
-func (c Component) launchParameters() control.Parameters {
-	if !c.Compose {
-		return c.Parameters
-	}
-	parameters := c.Parameters
-	directoryHash := sha256.Sum256([]byte(parameters.Directory))
-	project := fmt.Sprintf("process-panel-%x", directoryHash[:12])
-	prefix := []string{"--project-name", project}
-	executable := strings.TrimSuffix(strings.ToLower(filepath.Base(parameters.Executable)), ".exe")
-	if executable == "docker" {
-		parameters.Args = append([]string{"compose"}, append(prefix, parameters.Args[1:]...)...)
-	} else {
-		parameters.Args = append(prefix, parameters.Args...)
-	}
-	return parameters
 }
 
 func component(copy *WorkingCopy, name string) *Component {
@@ -143,23 +111,27 @@ func component(copy *WorkingCopy, name string) *Component {
 	return &copy.Components[index]
 }
 
-func checkDependencies(copy *WorkingCopy, name string, active, names map[string]bool) error {
+func checkDependencies(name string, active, checked map[string]bool, names map[string]*Component) error {
+	if checked[name] {
+		return nil
+	}
 	if active[name] {
 		return fmt.Errorf("dependency cycle involving %s", name)
 	}
 	active[name] = true
 	defer delete(active, name)
-	for _, dependency := range component(copy, name).Dependencies {
-		if !names[dependency] {
+	for _, dependency := range names[name].Dependencies {
+		if names[dependency] == nil {
 			return fmt.Errorf("unknown dependency %s", dependency)
 		}
-		if component(copy, dependency).Compose {
+		if names[dependency].Compose {
 			return errors.New("declare Compose service dependencies in the Compose file")
 		}
-		if err := checkDependencies(copy, dependency, active, names); err != nil {
+		if err := checkDependencies(dependency, active, checked, names); err != nil {
 			return err
 		}
 	}
+	checked[name] = true
 	return nil
 }
 
@@ -259,9 +231,12 @@ func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAc
 				if err := control.ValidateParameters(c.Parameters); err != nil {
 					return err
 				}
-				c.Status, c.Error, c.Attempts, c.ChangedAt, c.Restart = "stop requested", "", 0, time.Now(), true
+				c.Status, c.Error, c.Attempts, c.ChangedAt, c.Restart, c.RetryAfterStop = "stop requested", "", 0, time.Now(), true, false
 				copy.StopError = ""
 				return nil
+			}
+			if p.manager.ProjectGroupAlive(c.Identity) {
+				return errors.New("child processes from the previous launch are still running")
 			}
 			c.ComponentRun = ComponentRun{Status: "queued", ChangedAt: time.Now()}
 			return nil
@@ -286,15 +261,18 @@ func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAc
 			c := &copy.Components[i]
 			running, _ := p.manager.State(c.Identity)
 			if action == "start" {
-				if !running && c.Status != "stopping" && c.Status != "stop requested" {
+				if !running && !p.manager.ProjectGroupAlive(c.Identity) && !c.stopPending() {
 					c.ComponentRun = ComponentRun{Status: "queued", ChangedAt: time.Now()}
 				}
 				continue
 			}
 			c.Status, c.Error, c.Attempts, c.ChangedAt = "stopped", "", 0, time.Now()
-			c.Restart = action == "restart"
-			if running {
+			c.Restart, c.RetryAfterStop = action == "restart", false
+			switch {
+			case running:
 				c.Status = "stop requested"
+			case p.manager.ProjectGroupAlive(c.Identity):
+				c.Status, c.Error, c.Restart = "stop failed", "child processes from the previous launch are still running", false
 			}
 		}
 		return nil
@@ -341,7 +319,7 @@ func (p *Panel) advanceProjects(now time.Time) error {
 			stopPending := len(copy.ExternalStops) > 0
 			for k := range copy.Components {
 				c := &copy.Components[k]
-				if c.Status == "stop requested" || c.Status == "stopping" {
+				if c.stopPending() {
 					stopPending = true
 				}
 				if p.advanceComponent(copy, c, now, stopPending) {
@@ -397,6 +375,7 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 		return false
 	}
 	running, intentional := p.manager.State(c.Identity)
+	groupAlive := !running && p.manager.ProjectGroupAlive(c.Identity)
 	elapsed := now.Sub(c.ChangedAt)
 	switch c.Status {
 	case "stop requested":
@@ -407,20 +386,25 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 			} else {
 				c.Status = "stopping"
 			}
+		} else if groupAlive || c.RetryAfterStop {
+			c.Status = "stopping"
 		} else {
 			c.Status = "stopped"
 		}
 	case "stopping":
-		if running && elapsed < 5*time.Second {
+		if (running || groupAlive) && elapsed < 5*time.Second {
 			return false
 		}
-		if running {
+		if running || groupAlive {
 			c.Status, c.Error, c.Restart = "stop failed", "process did not exit after graceful stop", false
+		} else if c.RetryAfterStop {
+			c.RetryAfterStop = false
+			p.componentFailed(c, "readiness check timed out")
 		} else {
 			c.Status = "stopped"
 		}
 	case "stop failed":
-		if running {
+		if running || groupAlive {
 			return false
 		}
 		c.Status = "stopped"
@@ -433,7 +417,7 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 			return false
 		}
 		for _, other := range copy.Components {
-			if other.Status == "stop requested" || other.Status == "stopping" {
+			if other.stopPending() {
 				return false
 			}
 			if other.Status == "stop failed" {
@@ -445,14 +429,22 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 	case "starting", "ready":
 		switch {
 		case intentional && !running:
-			c.Status = "stopped"
+			if groupAlive {
+				c.Status = "stopping"
+			} else {
+				c.Status = "stopped"
+			}
+		case groupAlive:
+			c.Status, c.Error = "failed", "launch command exited while child processes were still running"
 		case !running:
 			p.componentFailed(c, "process exited unexpectedly")
-		case c.Status == "starting" && elapsed >= 500*time.Millisecond && ready(c.ReadyPort):
+		case c.Status == "starting" && elapsed >= 500*time.Millisecond && control.LoopbackReady(c.ReadyPort):
 			c.Status, c.Error = "ready", ""
 		case c.Status == "starting" && elapsed >= 20*time.Second:
-			// Preserve the process and its output. The developer can inspect or stop it.
 			c.Status, c.Error = "failed", "readiness check timed out"
+			if c.Attempts > 0 && c.AutoRecover {
+				c.Status, c.RetryAfterStop = "stop requested", true
+			}
 		case c.Status == "ready" && c.Attempts > 0 && elapsed >= 10*time.Second:
 			c.Attempts = 0
 		default:
@@ -464,11 +456,11 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 		}
 		for _, dependency := range c.Dependencies {
 			upstream := component(copy, dependency)
-			if upstream.Status == "ready" {
+			if running, _ := p.manager.State(upstream.Identity); running && upstream.Status == "ready" {
 				continue
 			}
 			if upstream.Status == "failed" || upstream.Status == "blocked" || upstream.Status == "stopped" || upstream.Status == "stop failed" {
-				if c.Status == "blocked" && c.Error == "waiting for "+dependency {
+				if c.Status == "recovering" || c.Status == "blocked" && c.Error == "waiting for "+dependency {
 					return false
 				}
 				c.Status, c.Error = "blocked", "waiting for "+dependency
@@ -476,14 +468,18 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 			}
 			return false
 		}
-		if c.Status == "recovering" || c.Attempts != 0 {
+		if c.Status == "recovering" {
 			c.Attempts++
 		}
-		if c.ReadyPort != 0 && ready(c.ReadyPort) {
+		if c.ReadyPort != 0 && control.LoopbackReady(c.ReadyPort) {
 			p.componentFailed(c, "ready TCP port is already in use")
 			break
 		}
-		id, err := p.manager.Launch(c.launchParameters())
+		parameters := c.Parameters
+		if c.Compose {
+			parameters = compose.Scoped(parameters, copy.Directory)
+		}
+		id, err := p.manager.LaunchProject(parameters)
 		if err != nil {
 			p.componentFailed(c, err.Error())
 		} else {
@@ -505,16 +501,4 @@ func (p *Panel) componentFailed(c *Component, message string) {
 			c.Error = fmt.Sprintf("automatic recovery failed after %d retries: %s", c.Attempts, message)
 		}
 	}
-}
-
-func ready(port uint16) bool {
-	if port == 0 {
-		return true
-	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), 50*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	conn.Close()
-	return true
 }

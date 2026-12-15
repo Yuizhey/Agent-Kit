@@ -159,6 +159,7 @@ function CopyControls({ copy, change, busy, onError }: { copy: WorkingCopy, chan
         <legend>Launch command {index + 1}</legend>
         <label>Name <input required value={item.name} onChange={event => edit(index, { name: event.target.value })} /></label>
         <label>Executable <input required value={item.parameters.executable} onChange={event => edit(index, { parameters: { ...item.parameters, executable: event.target.value } })} /></label>
+        <label>Launch directory <input required value={item.parameters.directory} onChange={event => edit(index, { parameters: { ...item.parameters, directory: event.target.value } })} /></label>
         <label>Arguments, one per line <textarea value={(item.parameters.args ?? []).join('\n')} onChange={event => edit(index, { parameters: { ...item.parameters, args: event.target.value ? event.target.value.split('\n') : [] } })} /></label>
         <label><input type="checkbox" checked={item.compose} onChange={event => edit(index, {
           compose: event.target.checked, dependencies: [], readyPort: 0, autoRecover: false,

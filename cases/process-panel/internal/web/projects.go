@@ -54,8 +54,8 @@ func projectRoutes(api *http.ServeMux, panel *app.Panel) {
 	api.HandleFunc("POST /api/projects", projectRequest(func(r *http.Request, value folder) error {
 		return panel.AddProject(r.Context(), value.Directory, value.Identity)
 	}, panel))
-	api.HandleFunc("POST /api/projects/watch", projectRequest(func(_ *http.Request, value folder) error {
-		return panel.WatchProjects(value.Directory)
+	api.HandleFunc("POST /api/projects/watch", projectRequest(func(r *http.Request, value folder) error {
+		return panel.WatchProjects(r.Context(), value.Directory)
 	}, panel))
 	api.HandleFunc("PUT /api/projects/association", projectRequest(func(_ *http.Request, value app.Association) error {
 		return panel.AssociateProject(value)

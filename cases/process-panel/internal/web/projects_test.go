@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	"io"
 	"net"
@@ -161,6 +162,10 @@ func TestWorkingCopyRunsThroughHTTPAndEvents(t *testing.T) {
 	failing.AutoRecover = true
 	independent := fixtureComponent("worker", "worker")
 	independent.AutoRecover = true
+	if runtime.GOOS != "windows" {
+		independent.Parameters.Executable = "/bin/sh"
+		independent.Parameters.Args = []string{"-c", `"$1" worker & echo "child=$!"; wait`, "fixture-wrapper", fixture}
+	}
 	save := func(dir string, components ...app.Component) {
 		t.Helper()
 		call("PUT", "/components", map[string]any{"directory": dir, "components": components}, nil, 200)
@@ -256,6 +261,29 @@ func TestWorkingCopyRunsThroughHTTPAndEvents(t *testing.T) {
 	if len(snapshot.Associations) != 1 || snapshot.Associations[0].Directory != second {
 		t.Fatalf("correction was not saved: %+v", snapshot.Associations)
 	}
+	var childID control.Identity
+	if runtime.GOOS != "windows" {
+		var pid int32
+		if _, err := fmt.Sscanf(at(failed, primary, "worker").Output, "child=%d", &pid); err != nil {
+			t.Fatal(err)
+		}
+		child, err := process.NewProcess(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		startedAt, err := child.CreateTime()
+		if err != nil {
+			t.Fatal(err)
+		}
+		childID = control.Identity{PID: pid, StartedAt: startedAt}
+		defer func() {
+			if samePID, err := process.NewProcess(pid); err == nil {
+				if current, err := samePID.CreateTime(); err == nil && current == startedAt {
+					_ = samePID.Kill()
+				}
+			}
+		}()
+	}
 	healthy := at(failed, primary, "worker").Identity
 	other := at(failed, second, "worker").Identity
 	if err := os.WriteFile(marker, nil, 0600); err != nil {
@@ -276,6 +304,9 @@ func TestWorkingCopyRunsThroughHTTPAndEvents(t *testing.T) {
 	stopped := wait(func(s app.Projects) bool {
 		return at(s, primary, "worker").Status == "stopped" && at(s, primary, "failing").Status == "stopped"
 	})
+	if childID.PID > 0 {
+		waitForFixtureExit(t, childID.PID, childID.StartedAt)
+	}
 	if worker := at(stopped, second, "worker"); worker.Identity != other || worker.Status != "ready" {
 		t.Fatalf("stop affected the other working copy: %+v", worker)
 	}
@@ -283,4 +314,13 @@ func TestWorkingCopyRunsThroughHTTPAndEvents(t *testing.T) {
 	if len(preview) != 1 || preview[0].Identity != other {
 		t.Fatalf("other worker is no longer running: %+v", preview)
 	}
+	call("POST", "/actions/restart", app.ProjectAction{Directory: second, Preview: preview}, nil, 200)
+	restarted := wait(func(s app.Projects) bool {
+		worker := at(s, second, "worker")
+		return worker.Identity != other && worker.Status == "ready"
+	})
+	if worker := at(restarted, primary, "worker"); worker.Identity != healthy || worker.Status != "stopped" || worker.Attempts != 0 {
+		t.Fatalf("deliberately stopped component recovered: %+v", worker)
+	}
+
 }

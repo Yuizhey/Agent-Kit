@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/compose"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/workspace"
 )
 
 type WorkingCopy struct {
@@ -117,48 +116,15 @@ func (p *Panel) saveProjectsLocked(next Projects) error {
 	p.projects.data = next
 	return nil
 }
-func directory(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		return "", errors.New("enter an absolute directory path")
-	}
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		return "", errors.New("path must identify a directory")
-	}
-	return path, nil
-}
-func gitPath(ctx context.Context, path, option string) string {
-	// Only read repository paths. A missing Git installation permits ordinary folders.
-	out, err := exec.CommandContext(ctx, "git", "-C", path, "rev-parse", "--path-format=absolute", option).Output()
-	if err != nil {
-		return ""
-	}
-	resolved, err := filepath.EvalSymlinks(strings.TrimRight(string(out), "\r\n"))
-	if err != nil {
-		return ""
-	}
-	return resolved
-}
 func suggestions(path string) []Suggestion {
-	for _, file := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"} {
-		if info, err := os.Stat(filepath.Join(path, file)); err == nil && !info.IsDir() {
-			return []Suggestion{{Command: "docker compose up", Compose: true, Parameters: &control.Parameters{Executable: "docker", Args: []string{"compose", "up"}, Directory: path}}}
-		}
+	if parameters, ok := compose.Suggest(path); ok {
+		return []Suggestion{{Command: "docker compose up", Compose: true, Parameters: &parameters}}
 	}
 	return nil
 }
+
 func (s *Projects) addCopy(ctx context.Context, path string) *WorkingCopy {
-	var common string
-	if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
-		common = gitPath(ctx, path, "--git-common-dir")
-	}
+	common := workspace.GitCommonDirectory(ctx, path)
 	id := path
 	if common != "" {
 		id = common
@@ -211,12 +177,12 @@ func (p *Panel) AddProject(ctx context.Context, path string, identity control.Id
 	}); ok && found.PID > 0 {
 		parameters = source.LaunchParameters(ctx, identity, found.WorkingDirectory)
 	}
-	path, err := directory(path)
+	path, err := workspace.Directory(path)
 	if err != nil {
 		return err
 	}
 	if identity != (control.Identity{}) {
-		if root := gitPath(ctx, path, "--show-toplevel"); root != "" {
+		if root := workspace.GitPath(ctx, path, "--show-toplevel"); root != "" {
 			path = root
 		}
 	}
@@ -254,8 +220,8 @@ func (p *Panel) AssociateProject(value Association) error {
 		return nil
 	})
 }
-func (p *Panel) WatchProjects(path string) error {
-	path, err := directory(path)
+func (p *Panel) WatchProjects(ctx context.Context, path string) error {
+	path, err := workspace.Directory(path)
 	if err != nil {
 		return err
 	}
@@ -263,35 +229,17 @@ func (p *Panel) WatchProjects(path string) error {
 		if !slices.Contains(s.Watches, path) {
 			s.Watches = append(s.Watches, path)
 		}
-		return s.discover(context.Background(), path)
+		return s.discover(ctx, path)
 	})
 }
 func (s *Projects) discover(ctx context.Context, parent string) error {
-	children, err := os.ReadDir(parent)
-	if err != nil {
-		return err
-	}
-	for _, child := range children {
-		if !child.IsDir() || strings.HasPrefix(child.Name(), ".") {
-			continue
+	return workspace.Discover(ctx, parent, func(path string) {
+		if s.copy(path) == nil {
+			s.addCopy(ctx, path)
 		}
-		path := filepath.Join(parent, child.Name())
-		if s.copy(path) != nil {
-			continue
-		}
-		for _, marker := range []string{".git", "package.json", "go.mod", "Cargo.toml", "pyproject.toml", "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"} {
-			if _, err := os.Stat(filepath.Join(path, marker)); err == nil {
-				s.addCopy(ctx, path)
-				break
-			}
-		}
-	}
-	return nil
+	})
 }
-func within(path, root string) bool {
-	relative, err := filepath.Rel(root, path)
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
-}
+
 func (p *Panel) applyProjects(snapshot []Process) {
 	p.projects.mu.Lock()
 	defer p.projects.mu.Unlock()
@@ -312,7 +260,7 @@ func (s *Projects) applyAssociations(snapshot []Process) {
 					if copy.Directory == selected {
 						proc.Project, proc.WorkingCopy = project.Name, selected
 					}
-				} else if len(copy.Directory) > len(proc.WorkingCopy) && within(proc.WorkingDirectory, copy.Directory) {
+				} else if len(copy.Directory) > len(proc.WorkingCopy) && workspace.Contains(proc.WorkingDirectory, copy.Directory) {
 					proc.Project, proc.WorkingCopy = project.Name, copy.Directory
 				}
 			}

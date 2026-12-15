@@ -2,11 +2,11 @@ package host
 
 import (
 	"context"
-	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	"slices"
 	"strings"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	netinfo "github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
 )
