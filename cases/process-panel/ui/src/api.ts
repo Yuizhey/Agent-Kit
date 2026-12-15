@@ -77,7 +77,7 @@ export type Component = ComponentSettings & {
 export type Suggestion = { command: string, parameters?: Parameters, compose?: boolean }
 export type WorkingCopy = { directory: string, stopError?: string, components: Component[] | null, suggestions: Suggestion[] | null }
 export type Projects = { containers?: Record<string, Record<string, { managed: boolean, directories: string[] | null }>>, projects: { id: string, name: string, copies: WorkingCopy[] }[] | null, watches: string[] | null }
-export type StopTarget = { name: string, identity: Identity, containers?: string, members?: string }
+export type StopTarget = { name: string, identity: Identity, containers?: string, members?: string, force?: boolean }
 
 export function readProjects() { return request<Projects>('/api/projects') }
 export function readStopPreview(directory: string) {

@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -371,13 +370,18 @@ services:
 	var preview app.GroupPreview
 	previewPath := "/api/group-stop?kind=project&value=" + url.QueryEscape(primary.ID)
 	groupRequest(t, handler, "GET", previewPath, nil, &preview, 200)
-	if !slices.EqualFunc(preview.Targets, []string{application.ID}, func(target app.GroupTarget, id string) bool { return target.Container == id }) {
-		t.Fatalf("only the newly launched service should be eligible: %+v", preview)
+	if len(preview.Targets) != 0 {
+		t.Fatalf("unmanaged containers appeared in the preview: %+v", preview)
 	}
-	groupRequest(t, handler, "PUT", "/api/projects/container", app.ContainerUpdate{
-		Scope: snapshot.Scope, ID: database.ID,
-		ContainerSettings: app.ContainerSettings{Managed: true, Directories: []string{directory, projects.Projects[1].Copies[0].Directory}},
-	}, nil, 200)
+	for id, dirs := range map[string][]string{
+		application.ID: {directory},
+		database.ID:    {directory, projects.Projects[1].Copies[0].Directory},
+	} {
+		groupRequest(t, handler, "PUT", "/api/projects/container", app.ContainerUpdate{
+			Scope: snapshot.Scope, ID: id,
+			ContainerSettings: app.ContainerSettings{Managed: true, Directories: dirs},
+		}, nil, 200)
+	}
 	groupRequest(t, handler, "GET", "/api/projects/stop-preview?directory="+url.QueryEscape(directory), nil, nil, 400)
 	groupRequest(t, handler, "GET", previewPath, nil, &preview, 200)
 	if len(preview.Targets) != 2 {

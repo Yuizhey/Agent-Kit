@@ -159,6 +159,8 @@ func (s *Projects) copy(path string) *WorkingCopy {
 	return nil
 }
 func (p *Panel) AddProject(ctx context.Context, path string, identity control.Identity) error {
+	p.groupStopMu.Lock()
+	defer p.groupStopMu.Unlock()
 	var found Process
 	if identity != (control.Identity{}) {
 		processes, err := p.processes.List(ctx)
@@ -192,13 +194,13 @@ func (p *Panel) AddProject(ctx context.Context, path string, identity control.Id
 	return p.changeProjects(func(s *Projects) error {
 		copy := s.addCopy(ctx, path)
 		if found.PID > 0 {
-			directories := []string{path}
-			for _, association := range s.Associations {
-				if association.Identity == identity && !slices.Contains(association.directories(), path) {
-					directories = append(directories, association.directories()...)
-				} else if association.Identity == identity {
-					directories = slices.Clone(association.directories())
-				}
+			var directories []string
+			index := slices.IndexFunc(s.Associations, func(a Association) bool { return a.Identity == identity })
+			if index >= 0 {
+				directories = slices.Clone(s.Associations[index].directories())
+			}
+			if !slices.Contains(directories, path) {
+				directories = append(directories, path)
 			}
 			if len(directories) == 1 {
 				s.associate(Association{Identity: identity, Directory: path})
@@ -224,6 +226,8 @@ func (s *Projects) associate(value Association) {
 	s.Associations[i] = value
 }
 func (p *Panel) AssociateProject(value Association) error {
+	p.groupStopMu.Lock()
+	defer p.groupStopMu.Unlock()
 	if value.Identity.PID <= 0 || value.Identity.StartedAt <= 0 {
 		return control.ErrIdentity
 	}
