@@ -13,6 +13,7 @@ func isSystemService(pid int32) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	roots := map[int32]bool{}
 	scan := bufio.NewScanner(bytes.NewReader(output))
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
@@ -20,9 +21,12 @@ func isSystemService(pid int32) (bool, error) {
 			continue
 		}
 		value, err := strconv.ParseInt(fields[0], 10, 32)
-		if err == nil && int32(value) == pid {
-			return true, nil
+		if err == nil {
+			roots[int32(value)] = true
 		}
 	}
-	return false, scan.Err()
+	if err := scan.Err(); err != nil {
+		return false, err
+	}
+	return belongsToService(pid, roots)
 }

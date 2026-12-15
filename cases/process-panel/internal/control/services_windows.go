@@ -35,10 +35,11 @@ func isSystemService(pid int32) (bool, error) {
 		return false, nil
 	}
 	services := unsafe.Slice((*windows.ENUM_SERVICE_STATUS_PROCESS)(unsafe.Pointer(&buffer[0])), int(count))
+	roots := map[int32]bool{}
 	for _, service := range services {
-		if service.ServiceStatusProcess.ProcessId == uint32(pid) {
-			return true, nil
+		if service.ServiceStatusProcess.ProcessId > 0 {
+			roots[int32(service.ServiceStatusProcess.ProcessId)] = true
 		}
 	}
-	return false, nil
+	return belongsToService(pid, roots)
 }

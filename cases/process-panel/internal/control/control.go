@@ -314,14 +314,15 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	if protected(id.PID) {
 		return ErrForbidden
 	}
-	service, err := isSystemService(id.PID)
-	if err != nil || service {
-		return ErrForbidden
-	}
 	m.mu.Lock()
 	record, managed := m.items[id]
-	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
+	panelLaunched := managed && record.output != nil
+	gracefulAvailable := !managed || runtime.GOOS != "windows" || panelLaunched
 	m.mu.Unlock()
+	service, err := isSystemService(id.PID)
+	if err != nil || (service && !(panelLaunched && samePanelService(id.PID))) {
+		return ErrForbidden
+	}
 	if !managed {
 		if !confirmed {
 			return ErrForbidden
