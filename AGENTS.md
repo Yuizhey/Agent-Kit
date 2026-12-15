@@ -21,3 +21,13 @@ Use the default triage labels. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 Use the case glossaries listed in `GLOSSARY-MAP.md`. See `docs/agents/domain.md`.
+
+### Implementation
+
+For `implement` or `implement-spec`, follow [the implementation workflow](docs/agents/implementation.md).
+
+## Pull request merging
+
+The owner merges pull requests unless they explicitly delegate a specific merge to the agent.
+Approval means the owner explicitly authorizes the agent to merge that pull request after reviewing its current changes.
+A review approval or permission to create a pull request alone does not authorize the agent to merge it.
