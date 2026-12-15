@@ -138,7 +138,7 @@ func eligible(id Identity) error {
 		return ErrForbidden
 	}
 	system, err := isSystemService(id.PID)
-	if err != nil || (system && !(samePanelService(id.PID) && sharesPanelContext(id.PID))) {
+	if err != nil || system {
 		return ErrForbidden
 	}
 	owner, err := p.Username()
@@ -326,7 +326,7 @@ func (m *Manager) stop(id Identity, force, confirmed bool) error {
 	gracefulAvailable := !managed || runtime.GOOS != "windows" || record.output != nil
 	m.mu.Unlock()
 	service, err := isSystemService(id.PID)
-	if err != nil || (service && !(samePanelService(id.PID) && (panelLaunched || sharesPanelContext(id.PID)))) {
+	if err != nil || (service && !(panelLaunched && samePanelService(id.PID))) {
 		return ErrForbidden
 	}
 	if !managed {
