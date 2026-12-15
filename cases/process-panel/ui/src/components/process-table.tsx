@@ -9,11 +9,14 @@ import {
 import { ArrowDown, ArrowUp, ArrowUpDown, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { Process } from '../api'
+import { formatBytes } from '../format'
 
 const column = createColumnHelper<Process>()
 const columns = [
   column.accessor('name', { header: 'Process name' }),
   column.accessor('pid', { header: 'PID' }),
+  column.accessor(row => row.cpuPercent ?? 0, { id: 'cpuPercent', header: 'CPU', cell: info => `${info.getValue().toFixed(1)}%` }),
+  column.accessor(row => row.memoryBytes ?? 0, { id: 'memoryBytes', header: 'Memory', cell: info => formatBytes(info.getValue()) }),
   column.accessor('likelyDevelopment', { header: 'Type', cell: info => info.getValue() ? 'Likely development' : 'Other' }),
   column.accessor('launchSource', { header: 'Launch source' }),
   column.accessor('ports', { header: 'Listening ports', cell: info => info.getValue()?.join(', ') || 'None found', enableSorting: false }),

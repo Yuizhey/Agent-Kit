@@ -37,6 +37,22 @@ func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 		}
 		writeJSON(w, processes)
 	})
+	api.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
+		snapshot, err := panel.Overview(r.Context())
+		if err != nil {
+			serverError(w, "read overview", err)
+			return
+		}
+		writeJSON(w, snapshot)
+	})
+	api.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
+		events, err := panel.History(r.Context())
+		if err != nil {
+			serverError(w, "read history", err)
+			return
+		}
+		writeJSON(w, events)
+	})
 	api.HandleFunc("GET /api/processes/events", func(w http.ResponseWriter, r *http.Request) {
 		stream := openEvents(w)
 		if stream == nil {
@@ -51,6 +67,29 @@ func Handler(panel *app.Panel, assets fs.FS) http.Handler {
 				return
 			}
 			if err := stream.send("processes", processes); err != nil {
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	})
+	api.HandleFunc("GET /api/overview/events", func(w http.ResponseWriter, r *http.Request) {
+		stream := openEvents(w)
+		if stream == nil {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			snapshot, err := panel.LiveOverview(r.Context())
+			if err != nil {
+				return
+			}
+			if err := stream.send("overview", snapshot); err != nil {
 				return
 			}
 			select {

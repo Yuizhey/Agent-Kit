@@ -45,7 +45,9 @@ export function ProjectsView() {
   }
   const projects = registry.data?.projects ?? []
   const copies = projects.flatMap(project => project.copies)
-  const copy = copies.find(item => item.directory === selectedCopy) ?? copies[0]
+  const requestedProjectID = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('project')
+  const requestedProject = projects.find(item => item.id === requestedProjectID)
+  const copy = copies.find(item => item.directory === selectedCopy) ?? requestedProject?.copies[0] ?? copies[0]
   const project = projects.find(item => item.copies.includes(copy))
   const availableProcesses = (processes.data ?? []).filter(process => process.startedAt)
   const selectedProcess = availableProcesses.find(process => processKey(process) === processSelection)

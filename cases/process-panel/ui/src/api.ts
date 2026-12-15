@@ -16,6 +16,19 @@ export type Process = {
   workingCopy?: string
   projectAssociation?: string
   ports: number[]
+  cpuPercent?: number
+  memoryBytes?: number
+}
+
+export type HistoryEvent = { pid: number, startedAt: number, name: string, project?: string, launchSource: string, kind: 'started' | 'exited', at: string }
+export type ResourceSample = { at: string, cpuPercent: number, memoryBytes: number }
+export type ProjectResource = { id: string, name: string, active: boolean, processes: number, cpuPercent: number, memoryBytes: number }
+export type Attention = { kind: string, title: string, detail: string, suggestion: string, pid?: number, startedAt?: number, containerId?: string }
+export type Overview = {
+  at: string, cpuPercent: number, memoryBytes: number, activeProjects: number, processes: number,
+  containers: number, occupiedPorts: number, projects: ProjectResource[], unassignedProcesses: Process[],
+  unassignedContainers: DockerContainer[], processesList: Process[], dockerError?: string,
+  containerList: DockerContainer[], attention: Attention[], history: HistoryEvent[], samples: ResourceSample[],
 }
 
 export type Theme = 'light' | 'dark'
@@ -33,6 +46,8 @@ export const themeKey = ['theme'] as const
 export function readProcesses(signal: AbortSignal) {
   return request<Process[]>('/api/processes', { signal })
 }
+export function readOverview(signal?: AbortSignal) { return request<Overview>('/api/overview', { signal }) }
+export function readHistory(signal?: AbortSignal) { return request<HistoryEvent[]>('/api/history', { signal }) }
 
 export function readTheme(signal: AbortSignal) {
   return request<{ theme: Theme }>('/api/settings/theme', { signal })
