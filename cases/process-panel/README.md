@@ -29,7 +29,43 @@ Needs Attention suggests inspection when a development process runs for 24 hours
 The panel never stops a process or container from an alert.
 Press Cmd+K on macOS or Ctrl+K on Windows and Linux to find ports, projects, and process actions.
 
-## Build and run
+## Install and run
+
+Open a successful [Process Panel workflow run](https://github.com/Yuizhey/Agent-Kit/actions/workflows/process-panel.yml).
+Under **Artifacts**, download the package for your operating system and CPU architecture.
+Extract the download and then extract the archive inside it.
+Keep the executable in a folder that you can use after restarting your computer.
+Ready-to-run builds include the web interface and require no Go or Node.js installation.
+
+On macOS and Linux, run `./process-panel` from the extracted folder.
+On Windows, run `.\process-panel.exe` from PowerShell.
+Open [Process Panel](http://127.0.0.1:8732).
+The service binds only to IPv4 loopback and stores its database in the current user's configuration directory.
+Close the browser tab whenever you want. The service keeps monitoring until it exits.
+
+In Settings, select **Start Process Panel when I sign in** to start it after the next desktop sign-in.
+The service uses a macOS LaunchAgent, a Windows Run entry, or a Linux desktop autostart entry.
+Clear the option before moving or removing the executable.
+The change applies to the next sign-in.
+Use a fixed port if you enable startup.
+To run two installations under one account, give each its own `-data-dir` and `-port`.
+
+Under **System notifications**, enable each event you want to receive.
+All four options start off.
+Memory notifications use a 1 GiB threshold per development process or running container.
+The service reports observed development server exits when it cannot identify a stop requested in the panel.
+A session leftover alert requires an observed coding agent exit and a surviving process with a confirmed session ID.
+Allow notifications from the desktop notification provider in your system settings.
+On Linux, install `notify-send` if it is missing and run the service in a desktop session with notifications.
+On Windows, the service uses Windows PowerShell to send toasts.
+For platform verification, see [Release verification](docs/release-verification.md).
+
+Docker is optional.
+To manage Docker containers, start Docker Desktop or a Docker Engine that your user can access.
+Install Docker Compose v2 to run Compose groups.
+If the service starts at sign-in, ensure the Docker CLI and the commands you save are available in that session.
+
+## Build from source
 
 Install Go 1.26 and Node.js 22.12 or later in the Node.js 22 series.
 Run these commands from `cases/process-panel` on macOS, Windows, or Linux.

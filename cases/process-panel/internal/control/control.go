@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"os/user"
@@ -73,11 +74,12 @@ type record struct {
 	projectGroup  bool
 }
 type Manager struct {
-	operation     sync.Mutex
-	mu            sync.Mutex
-	items         map[Identity]*record
-	store         Store
-	systemService func(int32) (bool, error)
+	operation       sync.Mutex
+	mu              sync.Mutex
+	items           map[Identity]*record
+	discoveredStops map[Identity]time.Time
+	store           Store
+	systemService   func(int32) (bool, error)
 }
 
 func New(store Store) *Manager {
@@ -85,7 +87,7 @@ func New(store Store) *Manager {
 }
 
 func NewWithServiceLookup(store Store, lookup func(int32) (bool, error)) *Manager {
-	m := &Manager{items: map[Identity]*record{}, store: store, systemService: lookup}
+	m := &Manager{items: map[Identity]*record{}, discoveredStops: map[Identity]time.Time{}, store: store, systemService: lookup}
 	if store != nil {
 		if saved, err := store.LoadProcesses(context.Background()); err == nil {
 			for id, p := range saved {
@@ -367,7 +369,7 @@ func (m *Manager) State(id Identity) (running, intentional bool) {
 	defer m.mu.Unlock()
 	record := m.items[id]
 	if record == nil {
-		return false, false
+		return false, time.Now().Before(m.discoveredStops[id])
 	}
 	if record.running {
 		_, err := inspect(id)
@@ -443,7 +445,18 @@ func (m *Manager) stop(id Identity, force, confirmed bool) (stopErr error) {
 		return p.Kill()
 	}
 	if !managed {
-		return p.Terminate()
+		m.mu.Lock()
+		now := time.Now()
+		maps.DeleteFunc(m.discoveredStops, func(_ Identity, expires time.Time) bool {
+			return !now.Before(expires)
+		})
+		m.discoveredStops[id] = now.Add(time.Hour)
+		err := p.Terminate()
+		if err != nil {
+			delete(m.discoveredStops, id)
+		}
+		m.mu.Unlock()
+		return err
 	}
 	if !gracefulAvailable {
 		return errors.New("graceful stop is unavailable for this process on Windows")

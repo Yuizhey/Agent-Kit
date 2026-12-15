@@ -1,3 +1,4 @@
+import { BackgroundSettings } from './components/background-settings'
 import { DockerView } from './components/docker'
 import { OverviewView } from './components/overview'
 import { LogOutput } from './components/log-output'
@@ -357,7 +358,7 @@ function App() {
         </header>
         {page.id === 'overview' ? <><OverviewView data={overview.data} /><Processes overview /></>
           : page.id === 'processes' ? <Processes overview={false} />
-          : page.id === 'settings' ? <ThemeSettings />
+          : page.id === 'settings' ? <><ThemeSettings /><BackgroundSettings /></>
             : page.id === 'ports' ? <Ports />
             : page.id === 'projects' ? <ProjectsView />
             : page.id === 'docker' ? <DockerView />

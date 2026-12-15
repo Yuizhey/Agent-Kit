@@ -45,6 +45,45 @@ jobs:
         run: go test ./internal/web -run '^Test(DockerComposeGroupThroughHTTP|ProjectGroupStopPreservesSharedDatabase)$' -count=1 -v
       - name: Build the service and process fixture
         run: go build -o bin/ ./cmd/...
+      - name: Package the standalone service
+        id: package
+        shell: bash
+        run: |
+          target="process-panel-$(go env GOOS)-$(go env GOARCH)"
+          mkdir -p package/stage package/extracted
+          binary=process-panel
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary=process-panel.exe
+          fi
+          cp "bin/$binary" README.md package/stage/
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            archive="package/$target.zip"
+            pwsh -NoProfile -Command "Compress-Archive -Path 'package/stage/*' -DestinationPath '$archive'"
+            pwsh -NoProfile -Command "Expand-Archive -Path '$archive' -DestinationPath 'package/extracted'"
+          else
+            archive="package/$target.tar.gz"
+            tar -czf "$archive" -C package/stage .
+            tar -xzf "$archive" -C package/extracted
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "binary=package/extracted/$binary" >> "$GITHUB_OUTPUT"
+      - name: Test the extracted build without a browser
+        env:
+          PACKAGE_BINARY: ${{ steps.package.outputs.binary }}
+        shell: bash
+        run: |
+          package_root="$PWD"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            package_root="$(pwd -W)"
+          fi
+          PROCESS_PANEL_PACKAGED_BINARY="$package_root/$PACKAGE_BINARY" go test ./cmd/process-panel -run '^TestPackagedStartup$' -count=1 -v
+      - name: Upload the tested package
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.package.outputs.target }}
+          path: cases/process-panel/${{ steps.package.outputs.archive }}
+          if-no-files-found: error
       - name: Install Chromium and system dependencies
         if: runner.os == 'Linux'
         working-directory: cases/process-panel/ui

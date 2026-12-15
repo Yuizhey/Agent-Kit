@@ -96,6 +96,14 @@ test('loads the panel and lists a newly started local process', async ({ page })
       'Overview', 'Projects', 'Processes', 'Docker', 'Ports', 'Agents', 'History', 'Settings',
     ])
 
+    await navigation.getByRole('link', { name: 'Settings' }).click()
+    await page.getByRole('checkbox', { name: 'Unexpected server exits' }).click()
+    await expect(page.getByRole('checkbox', { name: 'Unexpected server exits' })).toBeChecked()
+    await page.reload()
+    await expect(page.getByRole('checkbox', { name: 'Unexpected server exits' })).toBeChecked()
+    await expect(page.getByRole('checkbox', { name: 'Failed project starts' })).not.toBeChecked()
+    await navigation.getByRole('link', { name: 'Overview', exact: true }).click()
+
     await page.getByRole('link', { name: 'View all processes' }).click()
     await expect(page.getByRole('table', { name: 'All Processes' })).toBeVisible()
     const fixture = spawn(join(binDir, fixtureName), [], { stdio: ['pipe', 'ignore', 'inherit'] })

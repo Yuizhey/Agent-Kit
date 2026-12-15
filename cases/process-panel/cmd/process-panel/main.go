@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/desktop"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/host"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/settings"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/web"
@@ -41,7 +42,19 @@ func run(ctx context.Context, port int, dataDir string) error {
 		}
 		dataDir = filepath.Join(configDir, "Process Panel")
 	}
+	dataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		return err
+	}
+	dataDir, err = filepath.EvalSymlinks(dataDir)
+	if err != nil {
+		return err
+	}
+	executable, err := os.Executable()
+	if err != nil {
 		return err
 	}
 	db, err := settings.Open(filepath.Join(dataDir, "settings.sqlite"))
@@ -55,6 +68,7 @@ func run(ctx context.Context, port int, dataDir string) error {
 		return err
 	}
 	panel := app.New(&host.Processes{}, db)
+	panel.ConfigureBackground(desktop.NewStartup(executable, dataDir, port), desktop.Notify)
 	monitorCtx, cancelMonitor := context.WithCancel(ctx)
 	monitorDone := make(chan struct{})
 	go func() {

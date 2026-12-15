@@ -22,7 +22,10 @@ type cpuSample struct {
 	total float64
 }
 
-const monitorInterval = 3 * time.Second
+const (
+	monitorInterval = 3 * time.Second
+	highMemoryBytes = 1 << 30
+)
 
 type monitoringStore interface {
 	RecordObservation(context.Context, time.Time, []Process) error
@@ -113,6 +116,15 @@ func (p *Panel) Monitor(ctx context.Context) {
 	if p.monitoring == nil {
 		return
 	}
+	if p.background.deliver != nil {
+		delivery, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.deliverNotifications(delivery)
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	initial := time.Now()
 	if err := p.capture(ctx, initial); err == nil {
 		if err := p.monitoring.SaveResourceSample(ctx, makeResourceSample(initial, p.currentOverview(ctx, initial))); err != nil {
@@ -158,8 +170,10 @@ func (p *Panel) capture(ctx context.Context, now time.Time) error {
 		return err
 	}
 	p.monitorMu.Lock()
+	previous := p.monitorSnapshot
 	p.monitorSnapshot = snapshot
 	p.monitorMu.Unlock()
+	p.notifySnapshot(previous, snapshot)
 	return nil
 }
 
@@ -371,7 +385,7 @@ func attention(now time.Time, processes []Process, containers []docker.Container
 		}
 	}
 	for _, container := range containers {
-		if container.State == "running" && container.Usage != nil && container.Usage.MemoryBytes >= 1<<30 {
+		if container.State == "running" && container.Usage != nil && container.Usage.MemoryBytes >= highMemoryBytes {
 			results = append(results, Attention{Kind: "high-container-memory", Title: "High container memory", Detail: fmt.Sprintf("%s uses at least 1 GiB of memory.", container.Name), Suggestion: "Inspect the container and its workload before taking action.", ContainerID: container.ID})
 		}
 	}
