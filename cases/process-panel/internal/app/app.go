@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/docker"
@@ -51,6 +52,7 @@ type Panel struct {
 	projects         projectRegistry
 	projectLoadError error
 	docker           docker.Service
+	groupStopMu      sync.Mutex
 }
 
 func New(processes ProcessSource, settings ThemeStore) *Panel {

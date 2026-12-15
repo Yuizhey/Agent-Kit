@@ -13,13 +13,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/compose"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/docker"
+	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/host"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/web"
 )
 
@@ -279,7 +283,11 @@ func TestProjectGroupStopPreservesSharedDatabase(t *testing.T) {
 	if os.Getenv("PROCESS_PANEL_DOCKER_TEST") != "1" {
 		t.Skip("set PROCESS_PANEL_DOCKER_TEST=1 on a Docker-enabled runner")
 	}
-	directory, other := t.TempDir(), t.TempDir()
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
 	const model = `
 services:
   app:
@@ -295,7 +303,7 @@ services:
 	if err := os.WriteFile(filepath.Join(directory, "compose.yaml"), []byte(model), 0600); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("panel-shared-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	name := compose.ProjectName(directory)
 	compose := func(args ...string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -312,40 +320,66 @@ services:
 			t.Error(err)
 		}
 	})
-	if err := compose("up", "-d", "--pull", "missing"); err != nil {
+	if err := compose("up", "-d", "--pull", "missing", "database"); err != nil {
 		t.Fatal(err)
 	}
-	handler := web.Handler(app.New(dockerTestProcesses{}, nil), fstest.MapFS{})
+	manager := control.NewWithServiceLookup(nil, func(int32) (bool, error) { return false, nil })
+	panel := app.NewWithControl(host.Processes{}, nil, manager)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); panel.MonitorProjects(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		for _, entry := range manager.Entries() {
+			if entry.Running {
+				_ = manager.Stop(entry.Identity, true, false)
+			}
+		}
+	})
+	handler := web.Handler(panel, fstest.MapFS{})
 	var projects app.Projects
 	for _, path := range []string{directory, other} {
 		groupRequest(t, handler, "POST", "/api/projects", map[string]string{"directory": path}, &projects, 200)
 	}
 	primary := projects.Projects[0]
+	parameters := control.Parameters{Executable: "docker", Args: []string{"compose", "up", "--pull", "missing"}, Directory: directory}
+	groupRequest(t, handler, "PUT", "/api/projects/components", map[string]any{
+		"directory": directory, "components": []app.Component{{Name: "Compose", Parameters: parameters, Compose: true}},
+	}, nil, 200)
+	groupRequest(t, handler, "POST", "/api/projects/actions/start", app.ProjectAction{Directory: directory}, nil, 200)
 	var snapshot docker.Snapshot
-	groupRequest(t, handler, "GET", "/api/docker", nil, &snapshot, 200)
 	var application, database docker.Container
-	for _, container := range snapshot.Containers {
-		switch container.Name {
-		case name + "-app-1":
-			application = container
-		case name + "-database-1":
-			database = container
+	deadline := time.Now().Add(25 * time.Second)
+	for application.State != "running" && time.Now().Before(deadline) {
+		groupRequest(t, handler, "GET", "/api/docker", nil, &snapshot, 200)
+		for _, container := range snapshot.Containers {
+			switch container.Name {
+			case name + "-app-1":
+				application = container
+			case name + "-database-1":
+				database = container
+			}
+		}
+		if application.State != "running" {
+			time.Sleep(250 * time.Millisecond)
 		}
 	}
 	if application.State != "running" || database.State != "running" {
 		t.Fatalf("Compose fixtures are unavailable: %s", snapshot.DockerError)
 	}
-	for id, dirs := range map[string][]string{
-		application.ID: {primary.Copies[0].Directory},
-		database.ID:    {primary.Copies[0].Directory, projects.Projects[1].Copies[0].Directory},
-	} {
-		groupRequest(t, handler, "PUT", "/api/projects/container", app.ContainerUpdate{
-			Scope: snapshot.Scope, ID: id,
-			ContainerSettings: app.ContainerSettings{Managed: true, Directories: dirs},
-		}, nil, 200)
-	}
 	var preview app.GroupPreview
-	groupRequest(t, handler, "GET", "/api/group-stop?kind=project&value="+url.QueryEscape(primary.ID), nil, &preview, 200)
+	previewPath := "/api/group-stop?kind=project&value=" + url.QueryEscape(primary.ID)
+	groupRequest(t, handler, "GET", previewPath, nil, &preview, 200)
+	if !slices.EqualFunc(preview.Targets, []string{application.ID}, func(target app.GroupTarget, id string) bool { return target.Container == id }) {
+		t.Fatalf("only the newly launched service should be eligible: %+v", preview)
+	}
+	groupRequest(t, handler, "PUT", "/api/projects/container", app.ContainerUpdate{
+		Scope: snapshot.Scope, ID: database.ID,
+		ContainerSettings: app.ContainerSettings{Managed: true, Directories: []string{directory, projects.Projects[1].Copies[0].Directory}},
+	}, nil, 200)
+	groupRequest(t, handler, "GET", "/api/projects/stop-preview?directory="+url.QueryEscape(directory), nil, nil, 400)
+	groupRequest(t, handler, "GET", previewPath, nil, &preview, 200)
 	if len(preview.Targets) != 2 {
 		t.Fatalf("expected two Compose services in project preview: %+v", preview)
 	}

@@ -40,9 +40,12 @@ func (p *Panel) SaveContainer(ctx context.Context, update ContainerUpdate) error
 			return err
 		}
 		if s.Containers == nil {
-			s.Containers = make(map[string]ContainerSettings)
+			s.Containers = make(map[string]map[string]ContainerSettings)
 		}
-		s.Containers[containerKey(update.Scope, update.ID)] = update.ContainerSettings
+		if s.Containers[update.Scope] == nil {
+			s.Containers[update.Scope] = make(map[string]ContainerSettings)
+		}
+		s.Containers[update.Scope][update.ID] = update.ContainerSettings
 		return nil
 	})
 }
@@ -54,14 +57,18 @@ type StopScope struct {
 }
 
 type GroupTarget struct {
-	Key       string           `json:"key"`
-	Name      string           `json:"name"`
-	Identity  control.Identity `json:"identity,omitzero"`
-	Container string           `json:"container,omitempty"`
-	Compose   string           `json:"compose,omitempty"`
-	Shared    bool             `json:"shared"`
-	Force     bool             `json:"force,omitempty"`
-	Pinned    bool             `json:"pinned"`
+	Key           string           `json:"key"`
+	Name          string           `json:"name"`
+	Identity      control.Identity `json:"identity,omitzero"`
+	Container     string           `json:"container,omitempty"`
+	Compose       string           `json:"compose,omitempty"`
+	Shared        bool             `json:"shared"`
+	Force         bool             `json:"force,omitempty"`
+	Unavailable   string           `json:"unavailable,omitempty"`
+	GroupRevision string           `json:"groupRevision,omitempty"`
+	Members       string           `json:"members,omitempty"`
+	OtherCopy     bool             `json:"otherCopy,omitempty"`
+	Pinned        bool             `json:"pinned"`
 }
 
 type GroupPreview struct {
@@ -95,6 +102,16 @@ func (p *Panel) stopInventory(ctx context.Context, scope StopScope) docker.Snaps
 	return p.docker.Inventory(ctx)
 }
 
+func (p *Panel) managedEntries() map[control.Identity]control.Entry {
+	entries := make(map[control.Identity]control.Entry)
+	for _, entry := range p.manager.Entries() {
+		if entry.Running {
+			entries[entry.Identity] = entry
+		}
+	}
+	return entries
+}
+
 func (p *Panel) groupPreviewLocked(scope StopScope, processes []Process, inventory docker.Snapshot) (GroupPreview, error) {
 	s := &p.projects.data
 	if p.projectLoadError != nil {
@@ -120,26 +137,22 @@ func (p *Panel) groupPreviewLocked(scope StopScope, processes []Process, invento
 
 	preview := GroupPreview{Targets: []GroupTarget{}, DockerScope: inventory.Scope, DockerError: inventory.DockerError}
 	s.applyAssociations(processes)
-	entries := make(map[control.Identity]control.Entry)
-	for _, entry := range p.manager.Entries() {
-		if entry.Running {
-			entries[entry.Identity] = entry
-		}
-	}
+	entries := p.managedEntries()
 	composeRunners := make(map[control.Identity]bool)
-	composeDirectories := make(map[string]string)
+	composeComponents := make(map[string]composeComponent)
 	for _, project := range s.Projects {
 		for _, copy := range project.Copies {
 			for _, c := range copy.Components {
 				if c.Compose && c.Identity.PID > 0 {
 					composeRunners[c.Identity] = true
-					if entries[c.Identity].PanelLaunched {
-						composeDirectories[compose.ProjectName(copy.Directory)] = copy.Directory
+					if c.ComposeScope != "" && entries[c.Identity].PanelLaunched {
+						composeComponents[compose.ProjectName(copy.Directory)] = composeComponent{copy.Directory, c}
 					}
 				}
 			}
 		}
 	}
+	groups := processGroups(processes, entries)
 	for _, proc := range processes {
 		id := processID(proc)
 		entry, managed := entries[id]
@@ -161,24 +174,25 @@ func (p *Panel) groupPreviewLocked(scope StopScope, processes []Process, invento
 			}
 		}
 		key := processKey(id)
+		group := groups[id]
 		preview.Targets = append(preview.Targets, GroupTarget{Key: key, Name: fmt.Sprintf("%s · PID %d", proc.Name, proc.PID),
-			Identity: id, Force: !entry.GracefulAvailable, Shared: shared(proc.Memberships), Pinned: scope.Kind == "all" && s.Pins[key]})
+			Identity: id, Force: control.ReviewedStopForcesPID || !entry.GracefulAvailable, Shared: shared(proc.Memberships),
+			OtherCopy: scope.otherCopy(proc.Memberships), Unavailable: group.unavailable, Members: strings.Join(group.names, ", "),
+			GroupRevision: control.GroupRevision(group.pids),
+			Pinned:        scope.Kind == "all" && s.Pins[key]})
 	}
 	for _, container := range inventory.Containers {
 		key := containerKey(inventory.Scope, container.ID)
-		config := s.Containers[key]
+		config := s.Containers[inventory.Scope][container.ID]
 		directories := config.Directories
-		directory := composeDirectories[container.Group]
-		if directory != "" && slices.ContainsFunc(inventory.Groups, func(group docker.Group) bool {
-			return group.Name == container.Group && group.Directory == directory && group.Error == "" && group.HasContainer(container.ID)
-		}) {
+		if owner, ok := composeComponents[container.Group]; ok && owner.manages(inventory, container) {
 			config.Managed = true
-			directories = append(slices.Clone(directories), directory)
+			directories = append(slices.Clone(directories), owner.directory)
 		}
 		memberships := s.memberships(directories, true)
 		if config.Managed && slices.Contains(container.Actions, "stop") && scope.matches(memberships) {
 			preview.Targets = append(preview.Targets, GroupTarget{Key: key, Name: container.Name, Container: container.ID, Compose: container.Group,
-				Shared: shared(memberships), Pinned: scope.Kind == "all" && s.Pins[key]})
+				Shared: shared(memberships), OtherCopy: scope.otherCopy(memberships), Pinned: scope.Kind == "all" && s.Pins[key]})
 		}
 	}
 	slices.SortFunc(preview.Targets, func(a, b GroupTarget) int { return strings.Compare(a.Key, b.Key) })
@@ -194,6 +208,62 @@ func (s StopScope) matches(memberships []Membership) bool {
 	})
 }
 
+func (s StopScope) otherCopy(memberships []Membership) bool {
+	return s.Kind == "copy" && slices.ContainsFunc(memberships, func(m Membership) bool {
+		return m.Directory != s.Value
+	})
+}
+
+type groupMembers struct {
+	names       []string
+	pids        []int32
+	unavailable string
+}
+
+func processGroups(processes []Process, entries map[control.Identity]control.Entry) map[control.Identity]groupMembers {
+	leaders := map[int32]control.Identity{}
+	groups := map[control.Identity]groupMembers{}
+	if control.ReviewedStopForcesPID {
+		return groups
+	}
+	for id, entry := range entries {
+		if entry.ProjectGroup {
+			leaders[id.PID] = id
+		}
+	}
+	if len(leaders) == 0 {
+		return groups
+	}
+	for _, proc := range processes {
+		leader, found := leaders[control.ProcessGroup(proc.PID)]
+		if !found || leader.PID == proc.PID {
+			continue
+		}
+		group := groups[leader]
+		group.pids = append(group.pids, proc.PID)
+		group.names = append(group.names, fmt.Sprintf("%s (PID %d)", proc.Name, proc.PID))
+		if _, managed := entries[processID(proc)]; managed {
+			group.unavailable = "Stop independently managed group members first"
+		}
+		groups[leader] = group
+	}
+	return groups
+}
+
+type composeComponent struct {
+	directory string
+	component Component
+}
+
+func (owner composeComponent) manages(inventory docker.Snapshot, container docker.Container) bool {
+	return owner.component.ComposeScope != "" && owner.component.ComposeScope == inventory.Scope &&
+		!slices.Contains(owner.component.ComposeExisting, container.ID) &&
+		slices.ContainsFunc(inventory.Groups, func(group docker.Group) bool {
+			return group.Name == container.Group && group.Directory == owner.component.Parameters.Directory &&
+				group.Error == "" && group.HasContainer(container.ID)
+		})
+}
+
 func shared(memberships []Membership) bool {
 	return len(memberships) > 1 && slices.ContainsFunc(memberships[1:], func(m Membership) bool {
 		return m.ProjectID != memberships[0].ProjectID
@@ -204,14 +274,16 @@ func (p *Panel) StopGroup(ctx context.Context, request GroupStop) error {
 	if !request.Confirmed || len(request.Selected) == 0 {
 		return errors.New("select and confirm the reviewed items")
 	}
+	p.groupStopMu.Lock()
+	defer p.groupStopMu.Unlock()
 	processes, err := p.processes.List(ctx)
 	if err != nil {
 		return err
 	}
 	inventory := p.stopInventory(ctx, request.Scope)
 	p.projects.mu.Lock()
-	defer p.projects.mu.Unlock()
 	current, err := p.groupPreviewLocked(request.Scope, processes, inventory)
+	p.projects.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -225,7 +297,7 @@ func (p *Panel) StopGroup(ctx context.Context, request GroupStop) error {
 	}
 	for _, key := range request.Selected {
 		target, ok := targets[key]
-		if !ok || target.Pinned {
+		if !ok || target.Pinned || target.Unavailable != "" {
 			return errors.New("selection contains an unavailable or pinned item")
 		}
 		delete(targets, key)
@@ -238,7 +310,7 @@ func (p *Panel) StopGroup(ctx context.Context, request GroupStop) error {
 		if target.Container != "" {
 			err = p.docker.StopManagedContainer(ctx, current.DockerScope, target.Container)
 		} else {
-			err = p.manager.Stop(target.Identity, target.Force, false)
+			err = p.manager.StopReviewed(target.Identity, target.Force, target.GroupRevision)
 		}
 		if err != nil {
 			stopErrors = errors.Join(stopErrors, fmt.Errorf("stop %s: %w", target.Name, err))

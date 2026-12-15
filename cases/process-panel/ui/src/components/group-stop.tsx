@@ -16,7 +16,7 @@ function StopReview({ scope, label }: { scope: StopScope, label: string }) {
   const review = async () => {
     const next = await readGroupPreview(scope)
     setPreview(next)
-    setSelected(next.targets.filter(item => !item.shared && !item.pinned).map(item => item.key))
+    setSelected(next.targets.filter(item => !item.shared && !item.otherCopy && !item.pinned && !item.unavailable).map(item => item.key))
   }
   const run = async (action: () => Promise<void>) => {
     setBusy(true)
@@ -37,7 +37,7 @@ function StopReview({ scope, label }: { scope: StopScope, label: string }) {
       {preview.targets.length > 0 && <ul>
         {preview.targets.map(item => <li key={item.key} className="project-row">
           <label>
-            <input type="checkbox" disabled={busy || item.pinned} checked={selected.includes(item.key)}
+            <input type="checkbox" disabled={busy || item.pinned || !!item.unavailable} checked={selected.includes(item.key)}
               onChange={event => {
                 const checked = event.target.checked
                 setSelected(items => checked ? [...items, item.key] : items.filter(key => key !== item.key))
@@ -45,6 +45,9 @@ function StopReview({ scope, label }: { scope: StopScope, label: string }) {
             {item.name}
             {item.compose && ` · Compose group ${item.compose}`}
             {item.shared && ' · Shared dependency'}
+            {item.otherCopy && ' · Used by another working copy'}
+            {item.unavailable && ` · ${item.unavailable}`}
+            {item.members && ` · Also stops ${item.members}`}
             {item.pinned && ' · Pinned'}
             {item.force && ' · Force quit'}
           </label>
@@ -53,7 +56,7 @@ function StopReview({ scope, label }: { scope: StopScope, label: string }) {
               await pinGroupTarget(item.key, !item.pinned)
               const updated = await readGroupPreview(scope)
               setPreview(updated)
-              setSelected(items => items.filter(key => updated.targets.some(target => target.key === key && !target.pinned)))
+              setSelected(items => items.filter(key => updated.targets.some(target => target.key === key && !target.pinned && !target.unavailable)))
             })}>{item.pinned ? 'Unpin' : 'Pin'}</Button>}
         </li>)}
       </ul>}

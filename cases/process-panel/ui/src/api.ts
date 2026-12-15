@@ -76,8 +76,8 @@ export type Component = ComponentSettings & {
 }
 export type Suggestion = { command: string, parameters?: Parameters, compose?: boolean }
 export type WorkingCopy = { directory: string, stopError?: string, components: Component[] | null, suggestions: Suggestion[] | null }
-export type Projects = { containers?: Record<string, { managed: boolean, directories: string[] | null }>, projects: { id: string, name: string, copies: WorkingCopy[] }[] | null, watches: string[] | null }
-export type StopTarget = { name: string, identity: Identity }
+export type Projects = { containers?: Record<string, Record<string, { managed: boolean, directories: string[] | null }>>, projects: { id: string, name: string, copies: WorkingCopy[] }[] | null, watches: string[] | null }
+export type StopTarget = { name: string, identity: Identity, containers?: string, members?: string }
 
 export function readProjects() { return request<Projects>('/api/projects') }
 export function readStopPreview(directory: string) {
@@ -137,7 +137,7 @@ export function dockerAction(target: DockerActionTarget, action: DockerAction) {
 }
 
 export type StopScope = { kind: 'all' | 'copy' | 'project' | 'agent' | 'session', value: string, agent?: string }
-export type GroupTarget = { key: string, name: string, compose?: string, shared: boolean, pinned: boolean, force?: boolean }
+export type GroupTarget = { key: string, name: string, compose?: string, shared: boolean, pinned: boolean, force?: boolean, unavailable?: string, members?: string, otherCopy?: boolean }
 export type GroupPreview = { targets: GroupTarget[], dockerScope?: string, dockerError?: string }
 
 export function readGroupPreview(scope: StopScope) {

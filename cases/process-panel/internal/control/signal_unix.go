@@ -40,3 +40,15 @@ func projectGroupAlive(pid int32) bool {
 	err := unix.Kill(-int(pid), 0)
 	return err == nil || err == unix.EPERM
 }
+
+// ProcessGroup identifies the OS process group that a project stop would signal.
+func ProcessGroup(pid int32) int32 {
+	group, err := unix.Getpgid(int(pid))
+	if err != nil {
+		return 0
+	}
+	return int32(group)
+}
+
+// Reviewed stops can use Unix signals without affecting an unrelated group.
+const ReviewedStopForcesPID = false

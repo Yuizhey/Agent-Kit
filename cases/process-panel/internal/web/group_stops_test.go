@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/app"
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/control"
@@ -44,7 +45,8 @@ func groupRequest(t *testing.T, handler http.Handler, method, path string, input
 	}
 }
 
-func TestGroupStopIsolatesSessionsAndWorkingCopies(t *testing.T) {
+func buildGroupFixture(t *testing.T) string {
+	t.Helper()
 	fixture := filepath.Join(t.TempDir(), "process-fixture")
 	if runtime.GOOS == "windows" {
 		fixture += ".exe"
@@ -52,6 +54,11 @@ func TestGroupStopIsolatesSessionsAndWorkingCopies(t *testing.T) {
 	if output, err := exec.Command("go", "build", "-o", fixture, "../../cmd/process-fixture").CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v\n%s", err, output)
 	}
+	return fixture
+}
+
+func TestGroupStopIsolatesSessionsAndWorkingCopies(t *testing.T) {
+	fixture := buildGroupFixture(t)
 	root := t.TempDir()
 	first, second := filepath.Join(root, "first"), filepath.Join(root, "second")
 	for _, args := range [][]string{
@@ -160,5 +167,74 @@ func TestGroupStopIsolatesSessionsAndWorkingCopies(t *testing.T) {
 			t.Fatal("group stop affected an unselected fixture")
 		default:
 		}
+	}
+}
+
+func TestReviewedStopKeepsPinnedProjectGroupMember(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix process-group fixture")
+	}
+	fixture := buildGroupFixture(t)
+	directory := t.TempDir()
+	// A named agent fixture starts the worker without setting a session marker.
+	agent := filepath.Join(directory, "codex")
+	if body, err := os.ReadFile(fixture); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(agent, body, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_CONTEXT", "")
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
+	manager := control.NewWithServiceLookup(nil, func(int32) (bool, error) { return false, nil })
+	parent, err := manager.LaunchProject(control.Parameters{Executable: agent, Directory: directory, Args: []string{"supervise-worker"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Stop(parent, true, false) })
+	handler := web.Handler(app.NewWithControl(host.Processes{}, nil, manager), fstest.MapFS{})
+	var parentOnly app.GroupPreview
+	groupRequest(t, handler, "GET", "/api/group-stop?kind=all", nil, &parentOnly, 200)
+	if len(parentOnly.Targets) != 1 {
+		t.Fatalf("expected the managed parent: %+v", parentOnly)
+	}
+	var child control.Identity
+	deadline := time.Now().Add(5 * time.Second)
+	for child.PID == 0 && time.Now().Before(deadline) {
+		var processes []app.Process
+		groupRequest(t, handler, "GET", "/api/processes", nil, &processes, 200)
+		for _, proc := range processes {
+			if proc.ParentPID == parent.PID && proc.StartedAt > 0 {
+				if proc.Agent != "Codex" || proc.Session != "" {
+					t.Fatalf("expected a known agent with unknown session: %+v", proc)
+				}
+				child = control.Identity{PID: proc.PID, StartedAt: proc.StartedAt}
+			}
+		}
+		if child.PID == 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if child.PID == 0 {
+		t.Fatal("project child is unavailable")
+	}
+	groupRequest(t, handler, "POST", "/api/control/adopt", map[string]any{"identity": child}, nil, 200)
+	childKey := fmt.Sprintf("process:%d:%d", child.PID, child.StartedAt)
+	groupRequest(t, handler, "PUT", "/api/group-stop/pin", map[string]any{"key": childKey, "pinned": true}, nil, 200)
+	var preview app.GroupPreview
+	groupRequest(t, handler, "GET", "/api/group-stop?kind=all", nil, &preview, 200)
+	if len(preview.Targets) != 2 {
+		t.Fatalf("expected parent and separately managed child: %+v", preview)
+	}
+	leaderIndex := slices.IndexFunc(preview.Targets, func(target app.GroupTarget) bool { return target.Identity == parent })
+	childIndex := slices.IndexFunc(preview.Targets, func(target app.GroupTarget) bool { return target.Identity == child })
+	if leaderIndex < 0 || childIndex < 0 || preview.Targets[leaderIndex].Unavailable == "" || !preview.Targets[childIndex].Pinned {
+		t.Fatalf("expected the pin to prevent a group signal: %+v", preview)
+	}
+	groupRequest(t, handler, "POST", "/api/group-stop", app.GroupStop{
+		Scope: app.StopScope{Kind: "all"}, Preview: preview,
+		Selected: []string{preview.Targets[leaderIndex].Key}, Confirmed: true,
+	}, nil, 400)
+	if running, _ := manager.State(child); !running {
+		t.Fatal("the pinned group member did not survive")
 	}
 }

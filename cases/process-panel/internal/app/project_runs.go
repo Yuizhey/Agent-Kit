@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Yuizhey/Agent-Kit/cases/process-panel/internal/compose"
@@ -23,14 +25,18 @@ type Component struct {
 	ComponentRun
 }
 type ComponentRun struct {
-	Status         string           `json:"status,omitempty"`
-	Identity       control.Identity `json:"identity"`
-	Attempts       int              `json:"attempts"`
-	Error          string           `json:"error,omitempty"`
-	Output         string           `json:"output,omitempty"`
-	ChangedAt      time.Time        `json:"changedAt"`
-	RetryAfterStop bool             `json:"retryAfterStop,omitempty"`
-	Restart        bool             `json:"restart,omitempty"`
+	GroupStopRevision   string           `json:"groupStopRevision,omitempty"`
+	ComposeScope        string           `json:"composeScope,omitempty"`
+	ComposeExisting     []string         `json:"composeExisting,omitempty"`
+	ComposeStopRevision string           `json:"composeStopRevision,omitempty"`
+	Status              string           `json:"status,omitempty"`
+	Identity            control.Identity `json:"identity"`
+	Attempts            int              `json:"attempts"`
+	Error               string           `json:"error,omitempty"`
+	Output              string           `json:"output,omitempty"`
+	ChangedAt           time.Time        `json:"changedAt"`
+	RetryAfterStop      bool             `json:"retryAfterStop,omitempty"`
+	Restart             bool             `json:"restart,omitempty"`
 }
 
 func (r ComponentRun) stopPending() bool {
@@ -43,8 +49,12 @@ type ProjectAction struct {
 	Preview   []StopTarget `json:"preview"`
 }
 type StopTarget struct {
-	Name     string           `json:"name"`
-	Identity control.Identity `json:"identity"`
+	Name          string           `json:"name"`
+	Identity      control.Identity `json:"identity"`
+	Containers    string           `json:"containers,omitempty"`
+	Revision      string           `json:"revision,omitempty"`
+	Members       string           `json:"members,omitempty"`
+	GroupRevision string           `json:"groupRevision,omitempty"`
 }
 
 func (p *Panel) SaveComponents(path string, components []Component) error {
@@ -151,13 +161,14 @@ func (p *Panel) StopPreview(ctx context.Context, path string) ([]StopTarget, err
 	if copy == nil {
 		return nil, errors.New("working copy is not saved")
 	}
-	if err := p.reviewComposeStop(ctx, &p.projects.data, copy); err != nil {
-		return nil, err
-	}
-	return p.stopTargets(&p.projects.data, copy, snapshot), nil
+	return p.stopTargets(ctx, &p.projects.data, copy, snapshot)
 }
 
-func (p *Panel) stopTargets(s *Projects, copy *WorkingCopy, snapshot []Process) []StopTarget {
+func (p *Panel) stopTargets(ctx context.Context, s *Projects, copy *WorkingCopy, snapshot []Process) ([]StopTarget, error) {
+	composeTargets, err := p.reviewComposeStop(ctx, s, copy)
+	if err != nil {
+		return nil, err
+	}
 	tracked := map[control.Identity]bool{}
 	for _, project := range s.Projects {
 		for _, workingCopy := range project.Copies {
@@ -167,20 +178,30 @@ func (p *Panel) stopTargets(s *Projects, copy *WorkingCopy, snapshot []Process) 
 		}
 	}
 	s.applyAssociations(snapshot)
+	entries := p.managedEntries()
+	groups := processGroups(snapshot, entries)
 	sharedProcesses := map[control.Identity]bool{}
 	for _, proc := range snapshot {
-		sharedProcesses[processID(proc)] = shared(proc.Memberships)
+		sharedProcesses[processID(proc)] = (StopScope{Kind: "copy", Value: copy.Directory}).otherCopy(proc.Memberships)
 	}
 	targets := []StopTarget{}
 	for _, c := range copy.Components {
-		if running, _ := p.manager.State(c.Identity); running && !sharedProcesses[c.Identity] && p.manager.GroupStopAllowed(c.Identity) {
-			targets = append(targets, StopTarget{Name: c.Name, Identity: c.Identity})
+		group := groups[c.Identity]
+		if running, _ := p.manager.State(c.Identity); running && !sharedProcesses[c.Identity] &&
+			group.unavailable == "" && p.manager.GroupStopAllowed(c.Identity) {
+			target, reviewed := composeTargets[c.Identity]
+			if !reviewed {
+				target = StopTarget{Name: c.Name, Identity: c.Identity}
+			}
+			target.Members = strings.Join(group.names, ", ")
+			target.GroupRevision = control.GroupRevision(group.pids)
+			targets = append(targets, target)
 		}
 	}
 	for _, proc := range snapshot {
 		id := processID(proc)
 		if tracked[id] || sharedProcesses[id] || !slices.ContainsFunc(proc.Memberships, func(m Membership) bool {
-			return m.Directory == copy.Directory
+			return m.Confirmed && m.Directory == copy.Directory
 		}) {
 			continue
 		}
@@ -197,38 +218,59 @@ func (p *Panel) stopTargets(s *Projects, copy *WorkingCopy, snapshot []Process) 
 		}
 		return 0
 	})
-	return targets
+	return targets, nil
 }
 
 // A foreground Compose runner can stop all services when signaled.
-func (p *Panel) reviewComposeStop(ctx context.Context, s *Projects, copy *WorkingCopy) error {
+func (p *Panel) reviewComposeStop(ctx context.Context, s *Projects, copy *WorkingCopy) (map[control.Identity]StopTarget, error) {
+	targets := map[control.Identity]StopTarget{}
 	for _, component := range copy.Components {
 		running, _ := p.manager.State(component.Identity)
 		if !component.Compose || !running {
 			continue
 		}
-		inventory := p.docker.Inventory(ctx)
-		if inventory.DockerError != "" {
-			return errors.New("cannot review the running Compose containers")
+		target, err := p.composeStopTarget(ctx, s, copy.Directory, component)
+		if err != nil {
+			return nil, err
 		}
-		for _, container := range inventory.Containers {
-			if container.Group != compose.ProjectName(copy.Directory) || container.State != "running" {
-				continue
-			}
-			config := s.Containers[containerKey(inventory.Scope, container.ID)]
-			directories := append(slices.Clone(config.Directories), copy.Directory)
-			if shared(s.memberships(directories, true)) {
-				return fmt.Errorf("%s is shared. Review individual containers in the group stop", container.Name)
-			}
-		}
-		return nil
+		targets[component.Identity] = target
 	}
-	return nil
+	return targets, nil
+}
+
+func (p *Panel) composeStopTarget(ctx context.Context, s *Projects, directory string, component Component) (StopTarget, error) {
+	inventory := p.docker.Inventory(ctx)
+	if inventory.DockerError != "" || component.ComposeScope != "" && inventory.Scope != component.ComposeScope {
+		return StopTarget{}, errors.New("cannot review the running Compose containers")
+	}
+	owner := composeComponent{directory, component}
+	var names, identities []string
+	for _, container := range inventory.Containers {
+		if container.Group != compose.ProjectName(directory) || container.State == "exited" || container.State == "created" {
+			continue
+		}
+		config := s.Containers[inventory.Scope][container.ID]
+		if !config.Managed && !owner.manages(inventory, container) {
+			return StopTarget{}, fmt.Errorf("manage %s before restarting the working copy", container.Name)
+		}
+		for _, assigned := range config.Directories {
+			if assigned != directory {
+				return StopTarget{}, fmt.Errorf("%s is used by another working copy. Review individual containers in the group stop", container.Name)
+			}
+		}
+		names = append(names, container.Name)
+		identities = append(identities, container.ID)
+	}
+	slices.Sort(names)
+	slices.Sort(identities)
+	revision := sha256.Sum256([]byte(inventory.Scope + ":" + strings.Join(identities, ":")))
+	return StopTarget{Name: component.Name, Identity: component.Identity,
+		Containers: strings.Join(names, ", "), Revision: fmt.Sprintf("%x", revision)}, nil
 }
 
 func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAction) error {
 	var snapshot []Process
-	if action == "stop" || action == "restart" {
+	if action == "stop" || action == "restart" || action == "retry" {
 		var err error
 		snapshot, err = p.processes.List(ctx)
 		if err != nil {
@@ -259,18 +301,19 @@ func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAc
 				return errors.New("select a failed or blocked component")
 			}
 			if running, _ := p.manager.State(c.Identity); running {
-				if c.Compose {
-					if err := p.reviewComposeStop(ctx, s, copy); err != nil {
-						return err
-					}
+				targets, err := p.stopTargets(ctx, s, copy, snapshot)
+				if err != nil {
+					return err
 				}
-				expected := []StopTarget{{Name: c.Name, Identity: c.Identity}}
-				if !slices.Equal(request.Preview, expected) {
+				index := slices.IndexFunc(targets, func(target StopTarget) bool { return target.Identity == c.Identity })
+				if index < 0 || !slices.Equal(request.Preview, targets[index:index+1]) {
 					return errors.New("review the failed process before retrying")
 				}
+				target := targets[index]
 				if err := control.ValidateParameters(c.Parameters); err != nil {
 					return err
 				}
+				c.ComposeStopRevision, c.GroupStopRevision = target.Revision, target.GroupRevision
 				c.Status, c.Error, c.Attempts, c.ChangedAt, c.Restart, c.RetryAfterStop = "stop requested", "", 0, time.Now(), true, false
 				copy.StopError = ""
 				return nil
@@ -284,10 +327,11 @@ func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAc
 			return errors.New("unknown project action")
 		}
 		if action != "start" {
-			if err := p.reviewComposeStop(ctx, s, copy); err != nil {
+			targets, err := p.stopTargets(ctx, s, copy, snapshot)
+			if err != nil {
 				return err
 			}
-			if request.Preview == nil || !slices.Equal(request.Preview, p.stopTargets(s, copy, snapshot)) {
+			if request.Preview == nil || !slices.Equal(request.Preview, targets) {
 				return errors.New("review the current stop preview before confirming")
 			}
 			if len(copy.ExternalStops) != 0 {
@@ -309,8 +353,13 @@ func (p *Panel) RunProject(ctx context.Context, action string, request ProjectAc
 				}
 				continue
 			}
-			if running && !slices.ContainsFunc(request.Preview, func(target StopTarget) bool { return target.Identity == c.Identity }) {
+			reviewed := slices.IndexFunc(request.Preview, func(target StopTarget) bool { return target.Identity == c.Identity })
+			if running && reviewed < 0 {
 				continue
+			}
+			if reviewed >= 0 {
+				c.ComposeStopRevision = request.Preview[reviewed].Revision
+				c.GroupStopRevision = request.Preview[reviewed].GroupRevision
 			}
 			c.Status, c.Error, c.Attempts, c.ChangedAt = "stopped", "", 0, time.Now()
 			c.Restart, c.RetryAfterStop = action == "restart", false
@@ -426,7 +475,20 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 	switch c.Status {
 	case "stop requested":
 		if running {
-			if err := p.manager.Stop(c.Identity, false, false); err != nil {
+			if c.Compose {
+				target, err := p.composeStopTarget(context.Background(), &p.projects.data, copy.Directory, *c)
+				if err != nil || c.ComposeStopRevision == "" || target.Revision != c.ComposeStopRevision {
+					c.Status, c.Error, c.Restart = "stop failed", "Compose containers changed. Review the current list.", false
+					return true
+				}
+			}
+			var err error
+			if c.GroupStopRevision != "" && !control.ReviewedStopForcesPID {
+				err = p.manager.StopReviewed(c.Identity, false, c.GroupStopRevision)
+			} else {
+				err = p.manager.Stop(c.Identity, false, false)
+			}
+			if err != nil {
 				c.Error = err.Error()
 				c.Status, c.Restart = "stop failed", false
 			} else {
@@ -524,6 +586,13 @@ func (p *Panel) advanceComponent(copy *WorkingCopy, c *Component, now time.Time,
 		parameters := c.Parameters
 		if c.Compose {
 			parameters = compose.Scoped(parameters, copy.Directory)
+			inventory := p.docker.Inventory(context.Background())
+			c.ComposeScope, c.ComposeExisting = inventory.Scope, nil
+			for _, container := range inventory.Containers {
+				if container.Group == compose.ProjectName(copy.Directory) {
+					c.ComposeExisting = append(c.ComposeExisting, container.ID)
+				}
+			}
 		}
 		id, err := p.manager.LaunchProject(parameters)
 		if err != nil {

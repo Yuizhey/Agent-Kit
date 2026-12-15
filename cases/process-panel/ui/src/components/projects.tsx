@@ -126,7 +126,7 @@ function CopyControls({ copy, change, busy, onError }: { copy: WorkingCopy, chan
     {confirmation && <section className="project-confirm" aria-label="Stop preview">
       <h3>Stop preview</h3>
       {confirmation.targets.length
-        ? <ul>{confirmation.targets.map(target => <li key={target.identity.pid}>{target.name} · PID {target.identity.pid}</li>)}</ul>
+        ? <ul>{confirmation.targets.map(target => <li key={target.identity.pid}>{target.name} · PID {target.identity.pid}{target.containers && ` · Containers: ${target.containers}`}{target.members && ` · Also stops ${target.members}`}</li>)}</ul>
         : <p>No running managed processes in this working copy.</p>}
       <div className="project-row">
         <Button disabled={busy} onClick={async () => {
@@ -200,7 +200,7 @@ function ContainerProjects({ copies, registry, change, busy }: { copies: Working
   const snapshot = docker.data
   const container = snapshot?.containers.find(item => item.id === selected)
   const scope = snapshot?.scope
-  const config = registry?.containers?.[`container:${scope}:${selected}`]
+  const config = scope ? registry?.containers?.[scope]?.[selected] : undefined
   return <section className="surface project-section" aria-label="Container associations">
     <h2>Container associations</h2>
     {!open ? <Button onClick={() => setOpen(true)}>Choose a container</Button> : <>

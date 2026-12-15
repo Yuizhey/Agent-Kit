@@ -37,11 +37,11 @@ type Association struct {
 	Directories []string         `json:"directories,omitempty"`
 }
 type Projects struct {
-	Containers   map[string]ContainerSettings `json:"containers,omitempty"`
-	Pins         map[string]bool              `json:"pins,omitempty"`
-	Projects     []Project                    `json:"projects"`
-	Watches      []string                     `json:"watches"`
-	Associations []Association                `json:"associations"`
+	Containers   map[string]map[string]ContainerSettings `json:"containers,omitempty"`
+	Pins         map[string]bool                         `json:"pins,omitempty"`
+	Projects     []Project                               `json:"projects"`
+	Watches      []string                                `json:"watches"`
+	Associations []Association                           `json:"associations"`
 }
 type projectStore interface {
 	LoadProjects(context.Context) ([]byte, error)
@@ -192,7 +192,19 @@ func (p *Panel) AddProject(ctx context.Context, path string, identity control.Id
 	return p.changeProjects(func(s *Projects) error {
 		copy := s.addCopy(ctx, path)
 		if found.PID > 0 {
-			s.associate(Association{Identity: identity, Directory: path})
+			directories := []string{path}
+			for _, association := range s.Associations {
+				if association.Identity == identity && !slices.Contains(association.directories(), path) {
+					directories = append(directories, association.directories()...)
+				} else if association.Identity == identity {
+					directories = slices.Clone(association.directories())
+				}
+			}
+			if len(directories) == 1 {
+				s.associate(Association{Identity: identity, Directory: path})
+			} else {
+				s.associate(Association{Identity: identity, Directories: directories})
+			}
 			if found.Command != "" && !slices.ContainsFunc(copy.Suggestions, func(s Suggestion) bool { return s.Command == found.Command }) {
 				copy.Suggestions = append(copy.Suggestions, Suggestion{Command: found.Command, Parameters: parameters})
 			}
